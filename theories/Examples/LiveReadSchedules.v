@@ -116,6 +116,10 @@ Proof.
   unfold CoPair. exists 1, 2. auto.
 Qed.
 
+Print Assumptions same_provider_and_capture_different_stored_answers.
+Print Assumptions both_accepted_schedules_end_quiet_without_failure.
+Print Assumptions contribution_and_live_read_are_not_covered.
+
 (** The same schedules agree when the startup operation reads frozen data. *)
 Module FrozenSchedule.
   Definition sigma : Service :=
