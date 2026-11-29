@@ -124,6 +124,7 @@ sh build.sh
 | Registry: registrations, and lookups that cannot meet a registration of the same name, meet every confluence hypothesis | `Services/RegistryConf.v`: `registry_hyps` |
 | Listener registration, up to order | `Services/Listeners.v`: `listeners_hyps`, `listeners_confluence` |
 | Ordered event bus: registrations do not commute; unregister-by-callback is not an inverse | `Services/EventBus.v`: `on_not_commute`, `on_by_callback_not_witnessed` |
+| Exact contribution ownership, with successful steps and live inverses refining the logical contribution bag | `Services/TokenContrib.v`: `token_contrib_revertible`, `accepted_run_erases_to_contrib`, `live_undo_refines_yielded_logical_inverse` |
 | Registry and listeners together | `Examples/Composed.v`: `composed_confluence` |
 | The two tiers are independent: registry meets both; listeners are confluent but revertible only for distinct callbacks; a variable store is revertible but confluent for no relation | `Services/Tiers.v`: `registry_revertible`, `registry_confluent`, `listeners_not_revertible`, `listeners_revertible`, `listeners_confluent`, `store_revertible`, `store_not_confluent` |
 

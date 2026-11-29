@@ -72,6 +72,11 @@ Res := RAbsent | ROne (t : Tag) (v : V) | RConflict
 
 **标记由宿主填。** 程序里写的是不带标记的 `Contribute (x, v)`；组件表在构造时把它改写成 `Contribute (c, x, v)`，就像 `Ext/Optional.v` 的 `lift` 改写子组件那样。这一层放在 `theories/Ext/Hygiene.v`，只 import 核心与 `Services/Contrib.v`、`ContribConf.v`，核心不 import 它。用组件 `c` 而不是 pid 做标记，是因为合流在重命名意义下陈述：两次调度给同一个组件的 pid 不同，但 `c` 相同。
 
+**执行令牌与逻辑标记。** [`TokenContrib.v`](../theories/Services/TokenContrib.v) 为每份存活贡献保存独立的执行令牌。
+写入拒绝已经占用的令牌，逆只撤回自己的令牌，所以相等的逻辑条目也可分别撤回。擦除执行令牌后保留逻辑标记、值和重数。
+成功的操作投影到 `Contrib`；在令牌唯一且对应条目仍存活时，撤回也投影到 `Contrib` 的逆，按置换比较。
+合流使用擦除后的服务；物理等价保留令牌，因此对物理服务的 `TokIrr` 有反例。
+
 **插件剩下的义务：启动期不读别人的贡献。** `Read` 与别的 fiber 的 `Contribute` 不可交换：读到的表取决于对方是否已经贡献。这与审计里的 C5 (启动期不读有序分发的结果) 同源，也是 free-search"复用"别人路由的形状。所以相遇关系取
 
 ```
