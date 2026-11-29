@@ -3,7 +3,16 @@
 目标:给插件一套**只能用它来碰共享状态**的操作,使恢复精确性与合流所需的服务假设随构造成立,
 不再逐个服务证明。
 
-本文只做设计,不含证明。第 7 节列出要证的定理与落地顺序。
+**Rocq 进度。** 第 7 节的第 2 项和第 4 项由 [FrozenContrib.v](../theories/Services/FrozenContrib.v)
+完成。`frozen_contrib_hyps` 建立全操作相遇关系下的 `ConfHyps`。
+`frozen_host_view_respects` 表明，宿主观察对贡献置换不变时，服务状态等价推出观察结果相同。
+第 1 项从 `RevAfter` 推出恢复精确性，以及第 3 项将 `Listeners` 和 `Registry` 恢复为统一代数的实例，
+都仍待完成。第 1 项的令牌化撤销备选路线见 [PR #2](https://github.com/alpha-beta-eta/cordis-rocq/pull/2)。
+
+冻结读取与 E6 实时读取的取舍见 [CONTRIB.md](CONTRIB.md#冻结读取与实时读取)。
+[LiveReadSchedules.v](../theories/Examples/LiveReadSchedules.v) 中的两条已检查调度在同一提供者代际读取
+实时贡献，分别发布不同的装配结果。两个组件的实际相遇落在 `contrib_meet` 之外，因此该程序表
+不满足 `Covers contrib_meet`。
 
 ## 1. 为什么不自由组合
 
@@ -89,8 +98,8 @@ view : F × Multiset C → R
 | 提供者的配置,依赖者来读 | F |
 | 单独撤销某次登记 | 把这次 `Put` 放进一个子 fiber(`O-React` 或 `Spawn`),再 `dispose` 它;不需要句柄 |
 
-旧的服务例子都成为特例:`Listeners` 是 F 为空、C = Cb 的情形;`Registry` 改为按优先级取胜者的 view,
-不再有登记失败。
+拟将 `Listeners` 表示为 F 为空、C = Cb 的特例，并给 `Registry` 配上按优先级取胜者的 view。
+将这两种接口作为统一代数实例仍是第 7 节第 3 项的任务。
 
 ## 6. 代价
 
@@ -107,18 +116,16 @@ view : F × Multiset C → R
 
 **Rocq:**
 
-1. **恢复精确性改由 RA 推出。** `Recovery.recovery_exact` 与 `Runtime.effect_exact` 现在要求的
-   `Hind` 是在**所有**状态上成立的撤销独立。按值撤回不满足它:在不含 c 的状态上,撤回 c 会撤掉别人刚放进去的 c。
-   但逆只会在放入 c 之后的状态上执行,所以 RA 应当就够了。这是唯一需要改动已有定理的地方。
-   - 备选:按令牌撤回(无序的 `EventBus`,已有 `reg_revert_indep`,满足完整的撤销独立),
-     代价是状态带令牌,TI 不成立,合流要改成在令牌重命名意义下成立。倾向前者:改的是证明中的一个假设,
-     而不是结论的形式。
-2. `Lib/Contrib.v`:服务 `Contrib F C`(状态、≃、`Read` 与 `Put`);证明 `ConfHyps (Contrib F C) (fun _ _ => True)`,
-   复用 `Listeners.v` 的引理。
-3. 把 `Listeners` 重新得到为 `Contrib unit Cb`;`Registry` 换成 `Contrib unit (Name × P × V)` 加取胜者的 view,
-   旧的 `Registry.v` 与 `RegistryConf.v` 保留,作为"不受限操作需要额外条件"的对照。
-4. 陈述 view 的性质:两个 ≃ 的状态 view 相同。这样合流与恢复精确性的结论(状态在 ≃ 下相同)
-   直接推出宿主看到的含义相同。
+1. **待完成。** 从 `RevAfter` (RA) 推出恢复精确性。`Recovery.recovery_exact` 与
+   `Runtime.effect_exact` 现在要求的 `Hind` 是在所有状态上成立的撤销独立。按值撤回不满足它。
+   在不含 c 的状态上，撤回 c 会撤掉别人刚放进去的 c。RA 则限定逆操作应用于放入之后的可达状态。
+   按令牌撤回的备选路线由 [PR #2](https://github.com/alpha-beta-eta/cordis-rocq/pull/2) 推进。
+2. **已完成。** [FrozenContrib.v](../theories/Services/FrozenContrib.v) 定义冻结数据与贡献多重集，
+   使用 `Listeners.v` 的引理建立 `ConfHyps FrozenContrib (fun _ _ => True)`。
+3. **待完成。** 将 `Listeners` 与 `Registry` 恢复为统一代数的实例。
+   `Registry.v` 与 `RegistryConf.v` 保留为对照，展示允许不受限操作时需要的额外条件。
+4. **已完成。** `frozen_host_view_respects` 证明对贡献置换不变的宿主视图保持服务状态等价。
+   因此等价的服务状态给出相同的宿主观察。
 
 **Racket(`cordis.rkt`):** 把 `register`/`lookup`/`on` 换成 `Read` 与 `Put`,加上几个 view;
 随机调度测试改为比较 view 的值。可以先于 Rocq 做,用来尽早找反例。

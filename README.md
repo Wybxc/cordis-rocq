@@ -65,6 +65,8 @@ sh build.sh
 | `Observe.v` | observational equivalence: indistinguishability is the coarsest admissible equivalence (§3.3.2) |
 | `Services/Registry.v`, `Services/EventBus.v` | a name-keyed registry; an ordered event bus with tokens |
 | `Services/RegistryConf.v`, `Services/Listeners.v` | the registry under the confluence hypotheses; listener registration up to order |
+| `Services/FrozenContrib.v` | frozen reads and a contribution bag with bundled confluence hypotheses |
+| `Examples/LiveReadSchedules.v` | a checked startup scheduling counterexample for live contribution reads |
 | `Calculus.v` | the lifecycle calculus: programs, fibers, bindings, the step function |
 | `Examples/Basic.v` | computed runs |
 | `Preservation.v` … `Termination.v` | well-formedness, ordering, recovery, progress, termination |
