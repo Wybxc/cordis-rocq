@@ -86,7 +86,7 @@ sh build.sh
 | `Ext/OptRecovery.v`, `Ext/OptTermination.v` | optional dependencies: recovery exactness and termination (`xrecovery_exact`, `xrecovery_from_init`, `xtermination`, `xtermination_reachable`) |
 | `Ext/Orchestrator.v` | extension: orchestrators as input sources; tiers 0–2 for orchestrated runs; confluence up to a permutation of the survivors (`orch_wf`, `orch_live`, `orch_recovery`, `dynamic_agree_perm`, `install_order`) |
 | `Ext/Intersect.v`, `Ext/IntersectLive.v` | extension: payload-indexed reactions; an effect lives within its parent and its providers; safety, recovery, termination, no deadlock (`effect_within`, `ieffect_exact`, `itermination`, `iquiet_settled`) |
-| `Ext/InvocationAdmission.v` | pin snapshots at admission, inherit local authority, and acknowledge only after drain ([model and scope](docs/INVOCATION-ADMISSION.md)) |
+| `Ext/InvocationIntersect.v` | use Intersect to capture invocation scopes and hold their providers through managed retirement ([model and scope](docs/INVOCATION-INTERSECT.md)) |
 | `Ext/ExtOrdering.v` | who may move a value, on extended runs (`xvalue_moves`, `ivalue_moves`) |
 | `Ext/Examples.v` | worked examples: an optional dependency under two schedules; an agent with an attached effect |
 | `Ext/ExtSummary.v` | the summary theorem for the three extensions: obligations bundled, four tiers each (`xsum_*`, `osum_confluence`, `isum_*`) |

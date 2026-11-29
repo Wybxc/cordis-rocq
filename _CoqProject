@@ -48,7 +48,6 @@ theories/Ext/IntersectLive.v
 theories/Ext/InvocationIntersect.v
 theories/Ext/InvocationHolds.v
 theories/Ext/InvocationIntersectExamples.v
-theories/Ext/InvocationAdmission.v
 theories/Ext/ExtOrdering.v
 theories/Ext/Examples.v
 theories/Ext/ExtSummary.v
