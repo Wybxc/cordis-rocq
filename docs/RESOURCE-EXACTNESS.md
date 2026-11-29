@@ -10,9 +10,12 @@ journal and no longer occurs in a live undo item.
 The proof follows the native pop transition.
 [CoreLiveTokenFrame.v](../errors/theories/CoreLiveTokenFrame.v) shows that
 later Core steps preserve old journal entries and cannot reintroduce old
-live undo tokens. The endpoint theorem uses the existing premises of
-`StateInv.sinv_step`: bounded bodies, total provisioning, well-behaved
-operations, uniform inverses, and contextual inverse compatibility.
+live undo tokens. Its `step_sorted_stacks` tracks the decreasing operation
+tokens in each undo stack. Core provenance (`Prov`) provides token freshness
+and distinctness across fibers. Together these facts ensure that a popped
+token disappears from the live stacks. The endpoint `all_unloaded_exact`
+has the same premises as `Resource.all_unloaded` and applies to arbitrary
+service algebras.
 
 The result covers acquisitions committed to the Core journal. The host
 supplies the release or leak outcome. A physical acquisition that never
