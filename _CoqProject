@@ -45,6 +45,8 @@ theories/Ext/OptTermination.v
 theories/Ext/Orchestrator.v
 theories/Ext/Intersect.v
 theories/Ext/IntersectLive.v
+theories/Ext/InvocationIntersect.v
+theories/Ext/InvocationIntersectExamples.v
 theories/Ext/InvocationAdmission.v
 theories/Ext/ExtOrdering.v
 theories/Ext/Examples.v
