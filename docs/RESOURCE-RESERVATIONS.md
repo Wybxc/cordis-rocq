@@ -91,7 +91,7 @@ a host completion report from a stale dependent.
 
 ## Exact outcomes for journaled acquisitions
 
-The companion [exact-outcomes PR](https://github.com/alpha-beta-eta/cordis-rocq/pull/11)
+`all_unloaded_exact` in [ResourceExactness.v](../errors/theories/ResourceExactness.v)
 proves that accepted native `Resource` executions ending with no installed
 fibers record exactly one outcome for every journaled `IsAcq` token.
 Its endpoint has the same premises as `Resource.all_unloaded`. The
@@ -110,7 +110,7 @@ only its compensation receipts.
 After all native fibers uninstall, a successful reservation has exactly one
 release or leak across the native outcome log and the compensation receipts,
 or has zero outcomes with compensation still owed or in progress. This
-uses the native counting theorem from the companion exact-outcomes change.
+uses the native counting theorem merged in [#11](https://github.com/alpha-beta-eta/cordis-rocq/pull/11).
 A computed example reaches an empty native fiber table with a native leak
 and a detached release. It also checks the preceding state while the same
 detached compensation is still in progress.
