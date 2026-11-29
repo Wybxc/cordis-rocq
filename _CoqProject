@@ -15,6 +15,7 @@ theories/Ordering.v
 theories/Recovery.v
 theories/Runtime.v
 theories/Progress.v
+theories/CatalogExtension.v
 theories/Termination.v
 theories/Confluence.v
 theories/ServiceSeq.v
@@ -28,6 +29,7 @@ theories/Bridge.v
 theories/Services/RegistryConf.v
 theories/Services/Listeners.v
 theories/Services/Contrib.v
+theories/Examples/CatalogSwitch.v
 theories/Examples/Composed.v
 theories/Derived.v
 theories/Summary.v
