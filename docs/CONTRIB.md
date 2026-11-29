@@ -80,6 +80,16 @@ contrib_meet a b  :=  ¬ (a = Read ∧ b 是 Contribute)  ∧  ¬ (b = Read ∧ 
 
 启动程序在贡献键上只做 `Contribute`，`Covers contrib_meet` 就自动成立，不需要逐对检查名字。运行期的分派 (处理请求、调用中间件) 发生在反应或宿主里，不在启动程序中。
 
+### 冻结读取与实时读取
+
+[OPLIB 第 7 节](OPLIB.md#7-要做的事)中的
+[`FrozenContrib`](../theories/Services/FrozenContrib.v) 让 `FrozenRead` 只观察提供者在发布时
+确定的冻结数据。放入贡献及其撤回只改变贡献多重集，因此读取与放入贡献可交换，
+`frozen_contrib_hyps` 在全操作相遇关系下建立 `ConfHyps`。E6 的 `Contrib` 允许服务操作读取
+实时贡献并解析当前登记。这类读取可能随贡献次序改变结果，所以现有的 `contrib_meet` 排除读取与贡献
+之间的相遇，程序须满足 `Covers contrib_meet`。这两种代数分别服务于启动期读取稳定发布数据和按
+实时贡献解析登记的需求。
+
 ## 4. 要证的命题
 
 `Services/Contrib.v` (E6a，已完成，不依赖任何公理)：
