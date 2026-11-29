@@ -27,13 +27,38 @@ allocator value when no operation committed in between. A host completion
 therefore needs a reservation identity that survives sealing and
 distinguishes those episodes.
 
-A post-diversion compensation rule must link each pending request to its
-original loading episode before dispatch. It must distinguish physical
-successes that entered the Core journal from successes that need a
-separate compensation obligation. This draft proves the native
-`Resource` accounting for acquisitions that committed. The post-diversion
-reservation, its compensation rule, and joint recovery and progress remain
-open. The physical release outcome remains a host observation.
+## Reservations and post-diversion compensation
+
+[AsyncResourceReservation.v](../errors/theories/AsyncResourceReservation.v)
+reserves a fresh ordinal against an actual Loading `IsAcq` operation,
+its requester, and its captured provider PID. The same requester cannot
+have two pending reservations. Pending reservations fence the raw `LStep`
+for that requester. Across accepted interleavings, a retained pending
+ordinal preserves the exact component, parent, Loading continuation, undo
+stack, and capture. `ODispose` leaves that iteration eligible to land when
+the native operation still matches. Successful `LDivert` and `ORestart`
+close the pending ordinal even when the same fiber and view recur later.
+
+A matching live success takes the native `LStep` and records the exact
+journal token and `UOp`. A live refusal abandons its iteration through an
+accepted native restart or diversion and leaves the journal and release
+logs unchanged. A success reported against a detached ordinal creates a
+compensation obligation. It has one claim and one final release or leak
+receipt. The compensation steps leave the entire native `Resource` state
+unchanged. An accepted trace projects to the original `Resource` trace.
+
+The checked examples run the native diversion and restart rules. They
+cover live completion after disposal but before diversion, compensation
+after actual diversion, and a replacement Loading iteration with the same
+fiber, capture, and native allocation clock. The replacement receives a
+different reservation ordinal. An accepted suffix cannot record a second
+outcome for a compensated ordinal.
+
+The host supplies the acquisition and release outcomes. The model uses
+an already prepared `POp` and the existing `Async` elaboration boundary.
+Host code must associate its physical acquisition with the issued
+ordinal and provide the matching release or leak report. Joint progress
+for a host that stops reporting outcomes remains outside this result.
 
 ## Exact outcomes for journaled acquisitions
 
@@ -49,4 +74,4 @@ live undo tokens. The premises are bounded bodies, total provisioning,
 well-behaved operations, uniform inverses and the existing contextual
 inverse compatibility of `StateInv.sinv_step`. The result covers tokens
 committed to the Core journal. Physical successes outside that journal
-still require the separate compensation obligation described above.
+use the separate compensation obligation described above.
