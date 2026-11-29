@@ -29,6 +29,8 @@
 //   { op: 'agentCreate', id }             驱动起一个属主 fiber, 在其中 agentLoop.create(id) 建一个 agent (与 session);
 //                                         agent 归属主 fiber 所有, 建成时发 agent/created
 //   { op: 'agentDispose', id }            dispose 属主 fiber: agent 随之注销, 发 agent/disposed
+//   { op: 'squatTool', name } / { op: 'unsquatTool', name }  驱动自己在全局层登记 / 撤销一个同名工具;
+//                                         用来看插件卸载后 agent 上是否还留着对这个名字的限制
 //   { op: 'agentTool', id, name, label }  工具 name 在 agent id 的作用域里看不看得见 (tools.get(name, agent)),
 //                                         以及全局层上在不在
 //   { op: 'done' }                        写出结果
@@ -296,6 +298,18 @@ export function apply(ctx) {
             record({ op: 'agentDispose', id: step.id })
             break
           }
+          case 'squatTool': {
+            const dispose = ctx.get('tools').register({
+              name: step.name, description: 'cordis-check-driver squat',
+              parameters: { type: 'object', properties: {} },
+              output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+              execute: async () => 'squat',
+            })
+            squats.set(`tool:${step.name}`, dispose)
+            record({ op: 'squatTool', name: step.name })
+            break
+          }
+          case 'unsquatTool': squats.get(`tool:${step.name}`)?.(); squats.delete(`tool:${step.name}`); record({ op: 'unsquatTool', name: step.name }); break
           case 'agentTool': {
             const tools = ctx.get('tools')
             const agent = agents.get(step.id)?.agent

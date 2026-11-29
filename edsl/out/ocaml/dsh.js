@@ -94,4 +94,66 @@ const edsl_whale = {
   },
 };
 
-module.exports = { edsl_dsh_demo, edsl_dsh_gate, edsl_whale_core, edsl_whale };
+const edsl_wmcp_tools = {
+  name: "edsl-wmcp-tools",
+  host: "dsh",
+  inject: ["wmcp", "tools"],
+  optional: [],
+  provide: [],
+  body: function* () {
+    const x1 = yield I.read("wmcp");
+    const x2 = yield I.read("tools");
+    const x3 = yield I.resource(payload("dsh/wmcp/part.cjs"), [x1["engine"], {"tools": x2}, "tools", ["windows_mcp_doctor", "windows_desktop"], []]);
+    yield I.put("tools", {"name": "windows_mcp_doctor", "description": "Diagnose the Windows-MCP bridge bundled by dsh-windows-mcp: uv/uvx availability, the ~/.windows-mcp install, the effective bridge row, which mcp__windows__* tools are registered, and a live desktop probe (UI Automation windows and display scaling). Use this when the Windows desktop tools are missing, failing, or report success while doing nothing.", "parameters": {"type": "object", "properties": {}, "additionalProperties": false}, "output": {"schema": {"type": "object", "properties": {"report": {"type": "string"}}, "required": ["report"], "additionalProperties": false}, "render": I.lazy("dsh/wmcp/payload.cjs", ["render", x3, "windows_mcp_doctor"])}, "execute": I.lazy("dsh/wmcp/payload.cjs", ["execute", x3, "windows_mcp_doctor"])});
+    yield I.put("tools", {"name": "windows_desktop", "description": "Reveal the Windows desktop capabilities (screenshots, clicking, typing, windows, clipboard, processes) for this session. Call it with no arguments to reveal all of them; the definitions come back in the result and the tools become callable on the next step.", "parameters": {"type": "object", "additionalProperties": false, "properties": {"names": {"type": "array", "items": {"type": "string"}, "description": "Capability names to reveal, e.g. \"mcp__windows__Screenshot\". Omit to reveal every capability."}, "query": {"type": "string", "description": "Optional keyword filter (screenshot, click, type, window, clipboard, process) when the exact name is unknown."}}}, "output": {"schema": {"type": "object", "additionalProperties": false, "properties": {"revealed": {"type": "array", "items": {"type": "string"}}, "tools": {"type": "array", "items": {"type": "object"}}, "note": {"type": "string"}}, "required": ["revealed", "tools", "note"]}, "render": I.lazy("dsh/wmcp/payload.cjs", ["render", x3, "windows_desktop"])}, "execute": I.lazy("dsh/wmcp/payload.cjs", ["execute", x3, "windows_desktop"])});
+    yield I.put("tools", {"guard": I.lazy("dsh/wmcp/payload.cjs", ["guard", x3])});
+    return;
+  },
+};
+
+const edsl_wmcp_web = {
+  name: "edsl-wmcp-web",
+  host: "dsh",
+  inject: ["wmcp", "webServer"],
+  optional: ["tools", "connection"],
+  provide: [],
+  body: function* () {
+    const x1 = yield I.read("wmcp");
+    const x2 = yield I.read("webServer");
+    const x3 = yield I.readOpt("tools");
+    const x4 = yield I.readOpt("connection");
+    const x5 = yield I.resource(payload("dsh/wmcp/part.cjs"), [x1["engine"], {"webServer": x2, "tools": x3, "connection": x4}, "webServer", [], ["/dsh-windows-mcp/state", "/dsh-windows-mcp/prepare", "/dsh-windows-mcp/prepare/cancel", "/dsh-windows-mcp/bridge", "/dsh-windows-mcp/update", "/dsh-windows-mcp/settings"]]);
+    yield I.put("webServer", {"path": "/dsh-windows-mcp/state", "handler": I.lazy("dsh/wmcp/payload.cjs", ["route", x5, "/dsh-windows-mcp/state"])});
+    yield I.put("webServer", {"path": "/dsh-windows-mcp/prepare", "handler": I.lazy("dsh/wmcp/payload.cjs", ["route", x5, "/dsh-windows-mcp/prepare"])});
+    yield I.put("webServer", {"path": "/dsh-windows-mcp/prepare/cancel", "handler": I.lazy("dsh/wmcp/payload.cjs", ["route", x5, "/dsh-windows-mcp/prepare/cancel"])});
+    yield I.put("webServer", {"path": "/dsh-windows-mcp/bridge", "handler": I.lazy("dsh/wmcp/payload.cjs", ["route", x5, "/dsh-windows-mcp/bridge"])});
+    yield I.put("webServer", {"path": "/dsh-windows-mcp/update", "handler": I.lazy("dsh/wmcp/payload.cjs", ["route", x5, "/dsh-windows-mcp/update"])});
+    yield I.put("webServer", {"path": "/dsh-windows-mcp/settings", "handler": I.lazy("dsh/wmcp/payload.cjs", ["route", x5, "/dsh-windows-mcp/settings"])});
+    return;
+  },
+};
+
+const edsl_wmcp = {
+  name: "edsl-wmcp",
+  host: "dsh",
+  inject: ["events"],
+  optional: ["sessions", "agents"],
+  provide: ["wmcp"],
+  body: function* () {
+    const x1 = yield I.readOpt("sessions");
+    const x2 = yield I.readOpt("agents");
+    const x3 = yield I.resource(payload("dsh/wmcp/root.cjs"), [{"sessions": x1, "agents": x2}, ["agent/created", "agent/disposed", "agent/pre-step", "tools/change"]]);
+    yield I.provide("wmcp", {"engine": x3});
+    yield I.put("events", {"event": "agent/pre-step", "handler": I.lazy("dsh/wmcp/payload.cjs", ["listener", x3, "agent/pre-step"])});
+    yield I.put("events", {"event": "tools/change", "handler": I.lazy("dsh/wmcp/payload.cjs", ["listener", x3, "tools/change"])});
+    yield I.on("agent/created", function* (x4) {
+      const x5 = yield I.resource(payload("dsh/wmcp/agent.cjs"), [x3, x4["agent"]]);
+      return;
+    }, {"name": "agent", "of": (x4) => x4["agent"], "ports": ["restrict"]});
+    yield I.spawn(edsl_wmcp_tools);
+    yield I.spawn(edsl_wmcp_web);
+    return;
+  },
+};
+
+module.exports = { edsl_dsh_demo, edsl_dsh_gate, edsl_whale_core, edsl_whale, edsl_wmcp_tools, edsl_wmcp_web, edsl_wmcp };

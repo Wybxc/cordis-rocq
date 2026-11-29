@@ -1,0 +1,179 @@
+[
+ {
+  "op": "settle"
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-wmcp",
+  "label": "装上后"
+ },
+ {
+  "op": "routes",
+  "prefix": "/dsh-windows-mcp",
+  "label": "装上后"
+ },
+ {
+  "op": "tools",
+  "names": [
+   "windows_mcp_doctor",
+   "windows_desktop"
+  ],
+  "label": "装上后"
+ },
+ {
+  "op": "agentCreate",
+  "id": "a1"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "agentTool",
+  "id": "a1",
+  "name": "windows_desktop",
+  "label": "a1 出现后"
+ },
+ {
+  "op": "disable",
+  "id": "edsl-wmcp"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "routes",
+  "prefix": "/dsh-windows-mcp",
+  "label": "停用后"
+ },
+ {
+  "op": "tools",
+  "names": [
+   "windows_mcp_doctor",
+   "windows_desktop"
+  ],
+  "label": "停用后"
+ },
+ {
+  "op": "agentTool",
+  "id": "a1",
+  "name": "windows_desktop",
+  "label": "停用后"
+ },
+ {
+  "op": "listeners",
+  "event": "agent/created",
+  "label": "停用后"
+ },
+ {
+  "op": "squatTool",
+  "name": "windows_desktop"
+ },
+ {
+  "op": "agentTool",
+  "id": "a1",
+  "name": "windows_desktop",
+  "label": "停用后, 驱动占住同名工具"
+ },
+ {
+  "op": "unsquatTool",
+  "name": "windows_desktop"
+ },
+ {
+  "op": "enable",
+  "id": "edsl-wmcp"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-wmcp",
+  "label": "再启用后"
+ },
+ {
+  "op": "routes",
+  "prefix": "/dsh-windows-mcp",
+  "label": "再启用后"
+ },
+ {
+  "op": "tools",
+  "names": [
+   "windows_mcp_doctor",
+   "windows_desktop"
+  ],
+  "label": "再启用后"
+ },
+ {
+  "op": "get",
+  "path": "/dsh-windows-mcp/state",
+  "label": "再启用后"
+ },
+ {
+  "op": "agentCreate",
+  "id": "a2"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "agentTool",
+  "id": "a2",
+  "name": "windows_desktop",
+  "label": "a2 出现后"
+ },
+ {
+  "op": "disable",
+  "id": "webserver"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "enable",
+  "id": "webserver"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "wait",
+  "ms": 2000
+ },
+ {
+  "op": "routes",
+  "prefix": "/dsh-windows-mcp",
+  "label": "重启 webServer 后"
+ },
+ {
+  "op": "agentTool",
+  "id": "a2",
+  "name": "windows_desktop",
+  "label": "重启 webServer 后"
+ },
+ {
+  "op": "agentDispose",
+  "id": "a1"
+ },
+ {
+  "op": "agentDispose",
+  "id": "a2"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "disable",
+  "id": "edsl-wmcp"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "routes",
+  "prefix": "/dsh-windows-mcp",
+  "label": "最后停用"
+ },
+ {
+  "op": "done"
+ }
+]

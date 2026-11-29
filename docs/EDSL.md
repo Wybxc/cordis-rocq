@@ -239,7 +239,7 @@ Racket 桩,分析器当作未知。载荷若捕获 `ctx`、碰 `globalThis` 或�
 
 | 插件 | 现在 | 补上 6.2 的 1–4 之后 |
 |---|---|---|
-| dsh-windows-mcp | 差资源与可选依赖 | 基本能写,`restrict` 走 view |
+| dsh-windows-mcp | 差资源与可选依赖 | 基本能写,`restrict` 走 view;已改写(10.10),`restrict` 走带作用域的反应里的资源 |
 | dsh-whale-widget | 差资源 | 能写 |
 | dsh-pet | 差可选依赖、子进程、异步下载 | 能写 |
 | dsh-context | 可选依赖过多 | 大部分能写,猴补丁除外 |
@@ -280,7 +280,7 @@ EDSL 程序经适配层(`edsl/runtime/cordis.js`,10.5)在真实 Cordis 上运行
 | 2 | Racket 实现:`#lang cordis`、`define-plugin`、四个解释(JS 生成、演算执行、静态分析、初始 AST) | 三个解释完成,另有 OCaml 版;演算执行的解释没有做 |
 | 3 | 写垫片 `rt`(手写版) | 完成;已补上 restart、失败按视图记录、释放失败的记录,与 keys/、贡献键的不一致见第 12 节 |
 | 4 | 演算扩展可选依赖,重做合流证明(Rocq) | 完成(EXTENSIONS.md E1a–E1e) |
-| 5 | 第一批改写:dsh-windows-mcp、dsh-whale-widget。它们主要是路由加工具,而它们的 bug 正是 (d) 类泄漏,最能检验 `resource` 与语言的实际可用性 | dsh-whale-widget 完成,在真实宿主上跑过(10.7);dsh-windows-mcp 未开始 |
+| 5 | 第一批改写:dsh-windows-mcp、dsh-whale-widget。它们主要是路由加工具,而它们的 bug 正是 (d) 类泄漏,最能检验 `resource` 与语言的实际可用性 | 完成:dsh-whale-widget(10.7)、dsh-windows-mcp(10.10),都由前端生成,在真实宿主上与原插件对照跑过 |
 | 6 | 差分测试 | 演算对 Cordis 已有(`difftest/`);`rt.js` 对抽取的 `step` 已做(`difftest/rt/`);EDSL 程序经适配层在 Cordis 上已做(`DIFFTEST_STYLE=edsl`,第 8 节) |
 | 7 | 评估 Rocq → OCaml → JS 的运行时抽取 | 未尝试;`difftest/Extract.v` 已能把 `step` 抽到 OCaml,js_of_ocaml 已装好 |
 
@@ -448,7 +448,7 @@ spawn。语义就是 Ext/Optional.v 的"在场集变化时一律重载",区别�
 `.cjs` 扩展名,否则路由一被调用处理器就抛错(宿主答 400)。
 
 **还没有做的。** ~~演示插件是手写的程序对象,前端还不知道端口键。~~ 已补上(10.8):演示插件与 whale 都由
-前端生成。第 9 节第 5 步的 dsh-windows-mcp 还没有改写。
+前端生成。第 9 节第 5 步的两个插件都已改写(10.7、10.10)。
 
 ### 10.7 改写 dsh-whale-widget(2026-11-29)
 
@@ -622,6 +622,74 @@ dispose 属主即结束 agent,`tools.get(name, agent)` 看 agent 作用域里的
 
 还没有做的:~~rt.js 对拍接 `Intersect.v`~~(已做,见上);作用域只有 dsh 的 `agent` 一个,端口只有 `restrict`(`agent.ctx.plugin`
 之类挂子插件的还没有);"对已有实例补做"的入口。
+
+### 10.10 改写 dsh-windows-mcp(2026-11-29)
+
+`edsl/dsh/wmcp/` 是 dsh-windows-mcp 0.2.11 的改写,程序在 `racket/dsh.rkt`(OCaml 版 `ocaml/dsh_plugins.ml`)。
+做法与 whale 相同:业务逻辑原样取自发布包(`engine.cjs`),原插件的 `apply` 在只记录的假 ctx 上运行,真正的
+登记由程序经端口完成。原插件做五件事:诊断工具、6 条路由、调度守卫(`tools.guard`)、展开工具,以及按 agent
+限制工具的"门"(`agent/created`、`agent/disposed`、`agent/pre-step`、`tools/change` 四个监听器)。
+
+与 whale 不同的一点:原插件的业务状态大多在模块顶层(各会话的授权、设置、`reapplyToolGate`),`apply` 只能跑
+一次。所以外层获取它(`root` 资源,记下 root 上的监听器与四个 `inject` 回调,回调先不调用),经键 `wmcp`
+把句柄提供给两个子 fiber;子 fiber 各自调用对应的那组回调(`part` 资源,deps 为 `tools` 或 `webServer`)。
+为此 `seal` 改为让资源句柄原样通过(否则提供出去的句柄被复制成空对象)。spawn 不带参数,经提供的键把数据
+交给子 fiber 正是演算的写法。
+
+```
+外层 edsl-wmcp          inject events,optional sessions agents,provide wmcp
+  e ← resource root     运行原插件的 apply(假 root)
+  provide wmcp {engine: e}
+  put events agent/pre-step, tools/change(pre-step 是 waterfall,监听器交回 next() 的结果)
+  on agent/created #:scope agent → resource agent [e, agent]   每个 agent 一个门
+  spawn 两个子 fiber
+edsl-wmcp-tools         inject wmcp tools          三个 ['tools'] 回调;put 诊断工具、展开工具、守卫
+edsl-wmcp-web           inject wmcp webServer,optional tools connection   ['webServer'] 回调;put 6 条路由
+```
+
+两个子 fiber 分开,与原插件一样:webServer 重启只重载路由那一支,门不受影响。
+
+**门为什么是资源而不是 `restrict` 端口的 put。** deny 集合随授权、展开与工具表变(原插件在 `tools/change`、
+`agent/pre-step` 时重算),put 是一次静态的数据,写不出"随外部状态变化的贡献"。所以每个 agent 的门是带作用域
+的反应里获取的资源:获取时调用原插件的 `agent/created` 监听器(算 deny,在 agent 的作用域上 restrict),
+释放时调用 `agent/disposed` 监听器(撤掉)。交集生命期仍由语言保证(agent 结束或插件卸载都释放),限制的内容
+归载荷。原插件的 `agent/created`、`agent/disposed` 监听器不再直接登记。插件启用之前就在的 agent 由 pre-step
+监听器补上限制;外层的 `root` 资源释放时对见过的每个 agent 撤掉限制,兜住这一类。这是语言的一个缺口:
+状态相关的贡献只能写成资源。
+
+**工具的元数据照原插件重述。** put 的值在加载时必须是数据,而工具的描述、参数与输出 schema 是原插件源码里
+的静态数据,所以程序重述它们(从原插件实际登记的定义导出,再生成两版前端的代码);`test/wmcp.mjs` 核对两者
+一致。处理器(`execute`、`render`、守卫、路由)仍是 `I.lazy(载荷, [句柄, …])`。
+
+端口表补了几项:`tools`、`webServer` 可以 read(载荷查询工具表与 protocol;登记一律经 put),`tools` 多一种
+形状 `{guard}`,`sessions`、`agents` 是只读端口。OCaml 里同一端口的只读一面另起一个值(`tools_view`)。
+
+**本地**(`test/wmcp.mjs`,真实 Cordis,宿主服务与 agent 是桩,7 项):装上、元数据一致、agent 出现即受限且
+业务闭包照常(守卫拒绝、展开工具应答)、webServer 重启时路由重新登记而门不受影响、agent 结束即撤、插件卸载时
+路由工具守卫与 agent 上的限制都撤、再装路由重新登记。
+
+**在真实宿主上的对照**(同一个场景:`checker/real/scenarios/edsl-wmcp.json` 与 `wmcp-lifecycle.json`,
+只差条目 id;原插件是 npm 的 `dsh-windows-mcp@0.2.11`):
+
+| 步骤 | 改写 | 原插件 |
+|---|---|---|
+| 装上 | 6 条路由;两个工具;a1 中看不见展开工具(默认不授权) | 同 |
+| 停用 | 路由 0 条;工具 0 个 | **路由 6 条残留**(旧实例的处理器);工具 0 个 |
+| 停用后驱动登记一个同名的 `windows_desktop` | a1 中**看得见** | a1 中**看不见**:限制留在 agent 上 |
+| 再启用 | 6 条路由(新的处理器) | 仍是旧实例的 6 个处理器,新实例一条也没登记上 |
+| 重启 webServer | 6 条重新登记;a2 仍受限 | 这时才登记上新的 6 条 |
+| 最后停用 | 路由 0 条 | **路由 6 条残留** |
+
+第三行是 PLUGIN-AUDIT 记的"插件卸载时 restrict 泄漏",此前只在审计里,这是第一次在真实宿主上看到。
+
+**这次改写说明了什么。**
+
+- 交集生命期在真实插件上可用,但限制的内容是状态相关的,语言只能把它包成资源。要把它也放进语言,需要
+  "随外部状态变化的贡献"(如以工具表为依赖,变化即重载反应子 fiber),还没有设计。
+- 业务状态在模块顶层的插件,`apply` 只能跑一次;spawn 不带参数,经提供的键交句柄可行,但这个键是全局的,
+  等键卫生(第 12 节)。
+- 不在 EDSL 里的:安装器改写补丁文件(配置编排,不是生命周期)、后台的版本检查(载荷在调用期之外发起的异步
+  工作,5.2 的"闭包作用域"之外)、对已有 agent 的补做(由 pre-step 兜住)。
 
 ## 11. 待定问题
 

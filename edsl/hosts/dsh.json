@@ -3,35 +3,111 @@
     "webServer": {
       "service": "webServer",
       "put": [
-        { "required": ["path", "handler"], "optional": ["kind"] },
-        { "required": ["upgrade", "handler"], "optional": [] },
-        { "required": ["tapIndex"], "optional": [] }
-      ]
+        {
+          "required": [
+            "path",
+            "handler"
+          ],
+          "optional": [
+            "kind"
+          ]
+        },
+        {
+          "required": [
+            "upgrade",
+            "handler"
+          ],
+          "optional": []
+        },
+        {
+          "required": [
+            "tapIndex"
+          ],
+          "optional": []
+        }
+      ],
+      "read": true
     },
     "tools": {
       "service": "tools",
       "put": [
-        { "required": ["name", "description", "parameters", "output", "execute"], "optional": ["when"] }
-      ]
+        {
+          "required": [
+            "name",
+            "description",
+            "parameters",
+            "output",
+            "execute"
+          ],
+          "optional": [
+            "when"
+          ]
+        },
+        {
+          "required": [
+            "guard"
+          ],
+          "optional": []
+        }
+      ],
+      "read": true
     },
     "events": {
       "service": null,
       "put": [
-        { "required": ["event", "handler"], "optional": [] }
+        {
+          "required": [
+            "event",
+            "handler"
+          ],
+          "optional": []
+        }
       ]
     },
-    "credentials": { "service": "credentials", "read": true },
-    "connection": { "service": "connection", "read": true },
-    "deepseekAccount": { "service": "deepseekAccount", "read": true },
-    "sessionTitle": { "service": "sessionTitle", "read": true }
+    "credentials": {
+      "service": "credentials",
+      "read": true
+    },
+    "connection": {
+      "service": "connection",
+      "read": true
+    },
+    "deepseekAccount": {
+      "service": "deepseekAccount",
+      "read": true
+    },
+    "sessionTitle": {
+      "service": "sessionTitle",
+      "read": true
+    },
+    "sessions": {
+      "service": "sessions",
+      "read": true
+    },
+    "agents": {
+      "service": "agents",
+      "read": true
+    }
   },
   "scopes": {
     "agent": {
       "ports": {
         "restrict": {
           "put": [
-            { "required": ["deny"], "optional": ["allow"] },
-            { "required": ["allow"], "optional": [] }
+            {
+              "required": [
+                "deny"
+              ],
+              "optional": [
+                "allow"
+              ]
+            },
+            {
+              "required": [
+                "allow"
+              ],
+              "optional": []
+            }
           ]
         }
       }

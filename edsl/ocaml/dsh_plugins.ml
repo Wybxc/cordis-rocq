@@ -3,6 +3,9 @@
 open Sym
 open Dsh
 
+(* 外层 edsl-wmcp 提供给两个子 fiber 的键: 原插件 apply 的资源句柄 *)
+let wmcp : [> `Wmcp ] Key.t = Key.v "wmcp"
+
 let whale_routes =
   List.map (fun p -> "/dsh-whale/" ^ p)
     [ "image.png"; "rua.gif"; "balance.json"; "last-turn.json"; "size.json"; "wait.json"; "about.json";
@@ -76,5 +79,100 @@ module Make (S : Sym.S) = struct
                  (spawn whale_core done_)))
         : ([ `Events ], _, _) prog)
 
-  let plugins = [ demo; gate; whale_core; whale ]
+  (* dsh-windows-mcp 0.2.11 的改写 (同 ../racket/dsh.rkt). 子 fiber: 原插件三次 ctx.inject(['tools']) 的部分 *)
+  let wp = "dsh/wmcp/payload.cjs"
+
+  let wmcp_tools =
+    plugin ~name:"edsl-wmcp-tools" ~inject:[ wmcp ] ~ports:[ Port.decl tools ] ~optional:[] ~provide:[]
+      (read wmcp (fun r ->
+           read_port tools_view (fun t ->
+               resource "dsh/wmcp/part.cjs"
+                 [ field r "engine"; record [ ("tools", t) ]; str "tools"; list [ str "windows_mcp_doctor"; str "windows_desktop" ]; list [] ]
+                 (fun h ->
+                   put_port tools
+                     (D.tool ~name:(str "windows_mcp_doctor")
+                        ~description:(str "Diagnose the Windows-MCP bridge bundled by dsh-windows-mcp: uv/uvx availability, the ~/.windows-mcp install, the effective bridge row, which mcp__windows__* tools are registered, and a live desktop probe (UI Automation windows and display scaling). Use this when the Windows desktop tools are missing, failing, or report success while doing nothing.")
+                        ~parameters:(record
+                          [ ("type", str "object");
+                            ("properties", record []);
+                            ("additionalProperties", bool false) ])
+                        ~output:(record [ ("schema", record
+                            [ ("type", str "object");
+                              ("properties", record
+                                [ ("report", record
+                                    [ ("type", str "string") ]) ]);
+                              ("required", list [ str "report" ]);
+                              ("additionalProperties", bool false) ]); ("render", js wp [ str "render"; h; str "windows_mcp_doctor" ]) ])
+                        ~execute:(js wp [ str "execute"; h; str "windows_mcp_doctor" ]) ())
+                   (put_port tools
+                     (D.tool ~name:(str "windows_desktop")
+                        ~description:(str "Reveal the Windows desktop capabilities (screenshots, clicking, typing, windows, clipboard, processes) for this session. Call it with no arguments to reveal all of them; the definitions come back in the result and the tools become callable on the next step.")
+                        ~parameters:(record
+                          [ ("type", str "object");
+                            ("additionalProperties", bool false);
+                            ("properties", record
+                              [ ("names", record
+                                  [ ("type", str "array");
+                                    ("items", record
+                                      [ ("type", str "string") ]);
+                                    ("description", str "Capability names to reveal, e.g. \"mcp__windows__Screenshot\". Omit to reveal every capability.") ]);
+                                ("query", record
+                                  [ ("type", str "string");
+                                    ("description", str "Optional keyword filter (screenshot, click, type, window, clipboard, process) when the exact name is unknown.") ]) ]) ])
+                        ~output:(record [ ("schema", record
+                            [ ("type", str "object");
+                              ("additionalProperties", bool false);
+                              ("properties", record
+                                [ ("revealed", record
+                                    [ ("type", str "array");
+                                      ("items", record
+                                        [ ("type", str "string") ]) ]);
+                                  ("tools", record
+                                    [ ("type", str "array");
+                                      ("items", record
+                                        [ ("type", str "object") ]) ]);
+                                  ("note", record
+                                    [ ("type", str "string") ]) ]);
+                              ("required", list [ str "revealed"; str "tools"; str "note" ]) ]); ("render", js wp [ str "render"; h; str "windows_desktop" ]) ])
+                        ~execute:(js wp [ str "execute"; h; str "windows_desktop" ]) ())
+                   (put_port tools (D.guard (js wp [ str "guard"; h ])) done_)))))
+        : ([ `Wmcp | `Tools ], _, _) prog)
+
+  (* 子 fiber: 原插件 ctx.inject(['webServer']) 的部分, 6 条路由 *)
+  let wmcp_routes = [ "/dsh-windows-mcp/state"; "/dsh-windows-mcp/prepare"; "/dsh-windows-mcp/prepare/cancel"; "/dsh-windows-mcp/bridge"; "/dsh-windows-mcp/update"; "/dsh-windows-mcp/settings" ]
+
+  let wmcp_web =
+    plugin ~name:"edsl-wmcp-web" ~inject:[ wmcp ] ~ports:[ Port.decl webServer ] ~optional:[]
+      ~optional_ports:[ Port.decl tools_view; Port.decl connection ] ~provide:[]
+      (read wmcp (fun r ->
+           read_port webServer_view (fun w ->
+               read_port_opt tools_view (fun t ->
+                   read_port_opt connection (fun c ->
+                       resource "dsh/wmcp/part.cjs"
+                         [ field r "engine"; record [ ("webServer", w); ("tools", t); ("connection", c) ]; str "webServer";
+                           list []; list (List.map str wmcp_routes) ]
+                         (fun h ->
+                           List.fold_right
+                             (fun p k -> put_port webServer (D.route ~path:(str p) ~handler:(js wp [ str "route"; h; str p ]) ()) k)
+                             wmcp_routes done_)))))
+        : ([ `Wmcp | `WebServer ], [ `Tools | `Connection ], _) prog)
+
+  (* 外层: 原插件的 apply, 把句柄提供给子 fiber; root 上的两个监听器; 每个 agent 一个门 *)
+  let wmcp_plugin =
+    plugin ~name:"edsl-wmcp" ~inject:[] ~ports:[ Port.decl events ] ~optional:[]
+      ~optional_ports:[ Port.decl sessions; Port.decl agents ] ~provide:[ wmcp ]
+      (read_port_opt sessions (fun s ->
+           read_port_opt agents (fun a ->
+               resource "dsh/wmcp/root.cjs"
+                 [ record [ ("sessions", s); ("agents", a) ]; list [ str "agent/created"; str "agent/disposed"; str "agent/pre-step"; str "tools/change" ] ]
+                 (fun e ->
+                   provide wmcp (record [ ("engine", e) ])
+                     (put_port events (D.listener ~event:(str "agent/pre-step") ~handler:(js wp [ str "listener"; e; str "agent/pre-step" ]))
+                        (put_port events (D.listener ~event:(str "tools/change") ~handler:(js wp [ str "listener"; e; str "tools/change" ]))
+                           (on_scoped "agent/created" agent (fun ev -> field ev "agent")
+                              (fun ev _ -> resource "dsh/wmcp/agent.cjs" [ e; field ev "agent" ] (fun _ -> done_))
+                              (spawn wmcp_tools (spawn wmcp_web done_))))))))
+        : ([ `Wmcp | `Events ], [ `Sessions | `Agents ], [ `Wmcp ]) prog)
+
+  let plugins = [ demo; gate; whale_core; whale; wmcp_tools; wmcp_web; wmcp_plugin ]
 end

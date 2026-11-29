@@ -45,3 +45,10 @@ if [ -f "${WHALE_ORIG:-${PLUGINS_ROOT:-/mnt/d/dsh-plugins}/dsh-whale-widget/0.4.
 else
   echo "(跳过: 没有找到原插件 dsh-whale-widget@0.4.2, 设 PLUGINS_ROOT 或 WHALE_ORIG)"
 fi
+
+echo "### dsh-windows-mcp 的 EDSL 改写 (真实的 Cordis, 宿主服务是桩)"
+if [ -f "${WMCP_ORIG:-${PLUGINS_ROOT:-/mnt/d/dsh-plugins}/dsh-windows-mcp/0.2.11/package/lib/index.js}" ]; then
+  ( cd .. && node --no-warnings --import ./checker/register.mjs edsl/test/wmcp.mjs )
+else
+  echo "(跳过: 没有找到原插件 dsh-windows-mcp@0.2.11, 设 PLUGINS_ROOT 或 WMCP_ORIG)"
+fi

@@ -22,6 +22,13 @@ let credentials : ([> `Credentials ], read_cap) Port.t = Port.v ~host "credentia
 let connection : ([> `Connection ], read_cap) Port.t = Port.v ~host "connection"
 let deepseekAccount : ([> `DeepseekAccount ], read_cap) Port.t = Port.v ~host "deepseekAccount"
 let sessionTitle : ([> `SessionTitle ], read_cap) Port.t = Port.v ~host "sessionTitle"
+let sessions : ([> `Sessions ], read_cap) Port.t = Port.v ~host "sessions"
+let agents : ([> `Agents ], read_cap) Port.t = Port.v ~host "agents"
+
+(* tools 与 webServer 也能 read (得到服务本身, 载荷查询用). 同一个端口, 只读的那一面另起一个值:
+   名字与标签相同, 能力是 read_cap. *)
+let tools_view : ([> `Tools ], read_cap) Port.t = Port.v ~host "tools"
+let webServer_view : ([> `WebServer ], read_cap) Port.t = Port.v ~host "webServer"
 
 (* 作用域 agent: 实例是 agent/created 载荷里的 agent; restrict 落到它的 tools.restrict *)
 let agent : agent Scope.t = Scope.v ~host ~ports:[ "restrict" ] "agent"
@@ -43,6 +50,9 @@ module Make (S : Sym.S) = struct
       ([ ("name", name); ("description", description); ("parameters", parameters); ("output", output);
          ("execute", execute) ]
       @ opt "when" when_)
+
+  (* tools: { guard } *)
+  let guard f : tool arg = shaped [ ("guard", f) ]
 
   (* agent.restrict: { deny, allow? } 或 { allow } *)
   let deny ?allow deny : restriction arg = shaped ([ ("deny", deny) ] @ opt "allow" allow)

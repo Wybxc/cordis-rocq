@@ -103,3 +103,107 @@
   (put events (record [event "webserver/index-inject"]
                       [handler (js "dsh/whale/payload.cjs" "listener" root "webserver/index-inject")]))
   (spawn edsl-whale-core))
+
+;; dsh-windows-mcp 0.2.11 的改写 (docs/EDSL.md 10.10). 业务逻辑原样取自发布包, 见 ../dsh/wmcp/engine.cjs.
+;; 原插件的 apply 只能跑一次 (业务状态在模块顶层), 所以外层获取它 (root 资源), 经键 wmcp 把句柄交给两个子 fiber;
+;; 子 fiber 各自调用对应的那组 inject 回调 (part 资源), 再逐项登记. 工具的描述与参数是静态数据, 照原插件重述
+;; (test/wmcp.mjs 核对与原插件登记的一致).
+
+;; 子 fiber: 原插件三次 ctx.inject(['tools']) 的部分 -- 诊断工具, 展开工具, 调度守卫.
+(define-plugin edsl-wmcp-tools
+  #:host dsh
+  #:inject (wmcp tools)
+  (r <- read wmcp)
+  (t <- read tools)
+  (h <- resource "dsh/wmcp/part.cjs" (field r engine) (record [tools t]) "tools"
+       (list "windows_mcp_doctor" "windows_desktop") (list))
+  (put tools (record [name "windows_mcp_doctor"]
+                     [description "Diagnose the Windows-MCP bridge bundled by dsh-windows-mcp: uv/uvx availability, the ~/.windows-mcp install, the effective bridge row, which mcp__windows__* tools are registered, and a live desktop probe (UI Automation windows and display scaling). Use this when the Windows desktop tools are missing, failing, or report success while doing nothing."]
+                     [parameters (record
+                       [type "object"]
+                       [properties (record)]
+                       [additionalProperties #f])]
+                     [output (record [schema (record
+                                       [type "object"]
+                                       [properties (record
+                                         [report (record
+                                           [type "string"])])]
+                                       [required (list "report")]
+                                       [additionalProperties #f])]
+                                     [render (js "dsh/wmcp/payload.cjs" "render" h "windows_mcp_doctor")])]
+                     [execute (js "dsh/wmcp/payload.cjs" "execute" h "windows_mcp_doctor")]))
+  (put tools (record [name "windows_desktop"]
+                     [description "Reveal the Windows desktop capabilities (screenshots, clicking, typing, windows, clipboard, processes) for this session. Call it with no arguments to reveal all of them; the definitions come back in the result and the tools become callable on the next step."]
+                     [parameters (record
+                       [type "object"]
+                       [additionalProperties #f]
+                       [properties (record
+                         [names (record
+                           [type "array"]
+                           [items (record
+                             [type "string"])]
+                           [description "Capability names to reveal, e.g. \"mcp__windows__Screenshot\". Omit to reveal every capability."])]
+                         [query (record
+                           [type "string"]
+                           [description "Optional keyword filter (screenshot, click, type, window, clipboard, process) when the exact name is unknown."])])])]
+                     [output (record [schema (record
+                                       [type "object"]
+                                       [additionalProperties #f]
+                                       [properties (record
+                                         [revealed (record
+                                           [type "array"]
+                                           [items (record
+                                             [type "string"])])]
+                                         [tools (record
+                                           [type "array"]
+                                           [items (record
+                                             [type "object"])])]
+                                         [note (record
+                                           [type "string"])])]
+                                       [required (list "revealed" "tools" "note")])]
+                                     [render (js "dsh/wmcp/payload.cjs" "render" h "windows_desktop")])]
+                     [execute (js "dsh/wmcp/payload.cjs" "execute" h "windows_desktop")]))
+  (put tools (record [guard (js "dsh/wmcp/payload.cjs" "guard" h)])))
+
+;; 子 fiber: 原插件 ctx.inject(['webServer']) 的部分 -- 6 条路由 (原插件丢弃了全部 6 个 disposer, checker A' 类).
+(define-plugin edsl-wmcp-web
+  #:host dsh
+  #:inject (wmcp webServer)
+  #:optional (tools connection)
+  (r <- read wmcp)
+  (w <- read webServer)
+  (t <- read? tools)
+  (c <- read? connection)
+  (h <- resource "dsh/wmcp/part.cjs" (field r engine) (record [webServer w] [tools t] [connection c]) "webServer"
+       (list)
+       (list "/dsh-windows-mcp/state"
+             "/dsh-windows-mcp/prepare"
+             "/dsh-windows-mcp/prepare/cancel"
+             "/dsh-windows-mcp/bridge"
+             "/dsh-windows-mcp/update"
+             "/dsh-windows-mcp/settings"))
+  (put webServer (record [path "/dsh-windows-mcp/state"] [handler (js "dsh/wmcp/payload.cjs" "route" h "/dsh-windows-mcp/state")]))
+  (put webServer (record [path "/dsh-windows-mcp/prepare"] [handler (js "dsh/wmcp/payload.cjs" "route" h "/dsh-windows-mcp/prepare")]))
+  (put webServer (record [path "/dsh-windows-mcp/prepare/cancel"] [handler (js "dsh/wmcp/payload.cjs" "route" h "/dsh-windows-mcp/prepare/cancel")]))
+  (put webServer (record [path "/dsh-windows-mcp/bridge"] [handler (js "dsh/wmcp/payload.cjs" "route" h "/dsh-windows-mcp/bridge")]))
+  (put webServer (record [path "/dsh-windows-mcp/update"] [handler (js "dsh/wmcp/payload.cjs" "route" h "/dsh-windows-mcp/update")]))
+  (put webServer (record [path "/dsh-windows-mcp/settings"] [handler (js "dsh/wmcp/payload.cjs" "route" h "/dsh-windows-mcp/settings")])))
+
+;; 外层: 原插件的 apply (root 资源), 把句柄提供给子 fiber; 原插件 root 上的两个监听器 (pre-step 是 waterfall,
+;; 交回 next() 的结果); 每个 agent 一个门 (带作用域的反应里的 agent 资源: agent 结束或本插件卸载即撤掉限制).
+(define-plugin edsl-wmcp
+  #:host dsh
+  #:inject (events)
+  #:optional (sessions agents)
+  #:provide (wmcp)
+  (s <- read? sessions)
+  (a <- read? agents)
+  (e <- resource "dsh/wmcp/root.cjs" (record [sessions s] [agents a])
+       (list "agent/created" "agent/disposed" "agent/pre-step" "tools/change"))
+  (provide wmcp (record [engine e]))
+  (put events (record [event "agent/pre-step"] [handler (js "dsh/wmcp/payload.cjs" "listener" e "agent/pre-step")]))
+  (put events (record [event "tools/change"] [handler (js "dsh/wmcp/payload.cjs" "listener" e "tools/change")]))
+  (on "agent/created" (ev) #:scope agent (field ev agent)
+    (resource "dsh/wmcp/agent.cjs" e (field ev agent)))
+  (spawn edsl-wmcp-tools)
+  (spawn edsl-wmcp-web))

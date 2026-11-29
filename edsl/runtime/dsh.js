@@ -9,13 +9,16 @@
 //
 //   tools      put({ name, description, parameters, output, execute, when? })
 //                → tools.register(def, { when }),owned(经调用者的 ctx.effect),同层重名抛错
+//              put({ guard })                  → tools.guard(guard):调度时的同步否决,owned
+//              read 得到 tools 服务本身(载荷查询工具表用;登记一律经 put)
 //   webServer  put({ kind?, path, handler })  → webServer.register(route),kind 默认 exact;bare;重名抛错
 //              put({ upgrade, handler })       → webServer.registerUpgrade({ path: upgrade, handler });bare;重名抛错
 //              put({ tapIndex })               → webServer.tapIndex(tapIndex);bare
+//              read 得到 webServer 服务本身(载荷查询用,如 protocol)
 //   events     环境端口(不是服务,总在场)。put({ event, handler }) → ctx.on(event, handler),owned。
 //              监听器是对事件总线的贡献(OPLIB 第 5 节):随卸载撤销,卸载后宿主缓存的 handler 调用即抛错。
 //              与 I.on 不同:I.on 的反应是子 fiber,效应入栈;这里的 handler 是载荷,只在调用期运行。
-//   credentials / connection / deepseekAccount / sessionTitle
+//   credentials / connection / deepseekAccount / sessionTitle / sessions / agents
 //              只读端口:read 得到宿主服务本身,作为能力交给载荷(载荷在调用期用它)。服务换了实例,
 //              Cordis 按 inject 重载依赖者,与读一个 EDSL 提供者的 F 相同;可选的(deepseekAccount、
 //              sessionTitle 在老宿主上没有)写进 optional,出现或消失时重载。
@@ -31,6 +34,7 @@ const table = require("../hosts/dsh.json");
 
 const puts = {
   tools(tools, value) {
+    if (value.guard !== undefined) return tools.guard(value.guard);
     const { when, ...def } = value;
     return tools.register(def, when === undefined ? {} : { when });
   },

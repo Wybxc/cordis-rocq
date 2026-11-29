@@ -72,6 +72,7 @@ function freeze(x) {
 // 把值里的函数换成可撤销的包装。撤销对应的 put/provide 时作废,之后再调用就抛错,
 // 所以宿主缓存的闭包在插件卸载后也调不到。已经包过的函数再包一层:任一层作废即作废。
 function seal(x, cell) {
+  if (x !== null && typeof x === "object" && handles.has(x)) return x; // 资源句柄原样保留(可经 F 交给子 fiber)
   if (typeof x === "function") {
     const f = x;
     return function (...a) {
