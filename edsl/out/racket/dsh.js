@@ -17,6 +17,21 @@ const edsl_dsh_demo = {
   },
 };
 
+const edsl_dsh_gate = {
+  name: "edsl-dsh-gate",
+  host: "dsh",
+  inject: [],
+  optional: [],
+  provide: [],
+  body: function* () {
+    yield I.on("agent/created", function* (x1) {
+      yield I.put("restrict", {"deny": ["edsl_demo_echo"]});
+      return;
+    }, {"name": "agent", "of": (x1) => x1["agent"], "ports": ["restrict"]});
+    return;
+  },
+};
+
 const edsl_whale_core = {
   name: "edsl-whale-core",
   host: "dsh",
@@ -79,4 +94,4 @@ const edsl_whale = {
   },
 };
 
-module.exports = { edsl_dsh_demo, edsl_whale_core, edsl_whale };
+module.exports = { edsl_dsh_demo, edsl_dsh_gate, edsl_whale_core, edsl_whale };

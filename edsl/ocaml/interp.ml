@@ -15,8 +15,9 @@ let rec sx_to_string = function
   | L l -> "(" ^ String.concat " " (List.map sx_to_string l) ^ ")"
 
 (* 插件声明: 键与端口的名字, 宿主由端口决定 *)
-let decl_names ~inject ~ports ~optional ~optional_ports ~provide =
-  let host = host_of (List.map Port.decl_host ports @ List.map Port.decl_host optional_ports) in
+let decl_names ?host ~inject ~ports ~optional ~optional_ports ~provide () =
+  let hosts = List.map Port.decl_host ports @ List.map Port.decl_host optional_ports in
+  let host = host_of (match host with Some h -> h :: hosts | None -> hosts) in
   ( host,
     List.map Key.name inject @ List.map Port.decl_name ports,
     List.map Key.name optional @ List.map Port.decl_name optional_ports,
@@ -64,8 +65,18 @@ module Ast = struct
   let read_port k kont g = let x, b = bind g kont in L [ A "read"; S (Port.name k); A x; b ]
   let read_port_opt k kont g = let x, b = bind g kont in L [ A "read?"; S (Port.name k); A x; b ]
 
-  let plugin ~name ~inject ?(ports = []) ~optional ?(optional_ports = []) ~provide body =
-    let host, inject, optional, provide = decl_names ~inject ~ports ~optional ~optional_ports ~provide in
+  type 's here = unit
+  let on_scoped ev sc of_ kont p g =
+    let x = fresh_var g in
+    let xr _ = L [ A "var"; A x ] in
+    let sco = L [ A "scope"; S (Scope.name sc); of_ xr g; L (A "ports" :: List.map (fun s -> S s) (Scope.ports sc)) ] in
+    let h = kont xr () g in
+    let rest = p g in
+    L [ A "on"; S ev; A x; sco; h; rest ]
+  let put_scoped () k e p g = let e = e g in let p = p g in L [ A "put"; S (Scope.port_name k); e; p ]
+
+  let plugin ~name ?host ~inject ?(ports = []) ~optional ?(optional_ports = []) ~provide body =
+    let host, inject, optional, provide = decl_names ?host ~inject ~ports ~optional ~optional_ports ~provide () in
     { name; host; inject; optional; provide; body }
 
   let render p =
@@ -150,8 +161,24 @@ module Js = struct
   let read_port k = read_gen "read" (Port.name k)
   let read_port_opt k = read_gen "readOpt" (Port.name k)
 
-  let plugin ~name ~inject ?(ports = []) ~optional ?(optional_ports = []) ~provide body =
-    let host, inject, optional, provide = decl_names ~inject ~ports ~optional ~optional_ports ~provide in
+  type 's here = unit
+  let on_scoped ev sc of_ kont p g ind d =
+    let x = fresh_var g in
+    let head = ln ind (Printf.sprintf "yield I.on(%s, function* (%s) {" (json_str ev) x) in
+    let sco =
+      Printf.sprintf "{\"name\": %s, \"of\": (%s) => %s, \"ports\": %s}" (json_str (Scope.name sc)) x
+        (of_ (fun _ -> x) g) (js_array (Scope.ports sc))
+    in
+    let h = kont (fun _ -> x) () g (ind + 1) "return;" in
+    let tail = ln ind (Printf.sprintf "}, %s);" sco) in
+    let rest = p g ind d in
+    (head :: h) @ (tail :: rest)
+  let put_scoped () k e p g ind d =
+    let s = ln ind (Printf.sprintf "yield I.put(%s, %s);" (json_str (Scope.port_name k)) (e g)) in
+    s :: p g ind d
+
+  let plugin ~name ?host ~inject ?(ports = []) ~optional ?(optional_ports = []) ~provide body =
+    let host, inject, optional, provide = decl_names ?host ~inject ~ports ~optional ~optional_ports ~provide () in
     { name; host; inject; optional; provide; body }
 
   let render_plugin p =
@@ -182,7 +209,7 @@ end
 
 type ev =
   | Read of string | ReadOpt of string | Put of string | Provide of string
-  | Spawn of string | On of string * path list | Resource of string
+  | Spawn of string | On of string * path list * string list | Resource of string
 and path = ev list * bool
 
 module Ana = struct
@@ -200,7 +227,7 @@ module Ana = struct
   let put k () p = prefix (Put (Key.name k)) p
   let provide k () p = prefix (Provide (Key.name k)) p
   let spawn (c : plugin) p = prefix (Spawn c.name) p
-  let on ev kont p = prefix (On (ev, kont ())) p
+  let on ev kont p = prefix (On (ev, kont (), [])) p
   let resource path _ kont = prefix (Resource path) (kont ())
   let if_ () a b = a @ b
   let seq a b =
@@ -215,8 +242,12 @@ module Ana = struct
   let read_port k kont = prefix (Read (Port.name k)) (kont ())
   let read_port_opt k kont = prefix (ReadOpt (Port.name k)) (kont ())
 
-  let plugin ~name ~inject ?(ports = []) ~optional ?(optional_ports = []) ~provide paths =
-    let host, inject, optional, provide = decl_names ~inject ~ports ~optional ~optional_ports ~provide in
+  type 's here = unit
+  let on_scoped ev sc _ kont p = prefix (On (ev, kont () (), Scope.ports sc)) p
+  let put_scoped () k () p = prefix (Put (Scope.port_name k)) p
+
+  let plugin ~name ?host ~inject ?(ports = []) ~optional ?(optional_ports = []) ~provide paths =
+    let host, inject, optional, provide = decl_names ?host ~inject ~ports ~optional ~optional_ports ~provide () in
     { name; host; inject; optional; provide; paths }
 
   let uniq_sorted l = List.sort_uniq compare l
@@ -227,22 +258,23 @@ module Ana = struct
     let err s = errors := s :: !errors in
     let see kind k = Hashtbl.replace seen kind (k :: (try Hashtbl.find seen kind with Not_found -> [])) in
     let mem k l = List.mem k l in
-    let rec walk reacting (es, _) =
+    (* scoped: 当前反应的作用域端口 (可以 put, 不必声明) *)
+    let rec walk reacting scoped (es, _) =
       List.iter
         (function
           | Read k -> see "read" k; if not (mem k (p.inject @ p.provide)) then err ("undeclared key " ^ k)
           | ReadOpt k -> see "read?" k; if not (mem k p.optional) then err ("undeclared optional key " ^ k)
-          | Put k -> see "put" k; if not (mem k (p.inject @ p.provide)) then err ("undeclared key " ^ k)
+          | Put k -> see "put" k; if not (mem k (p.inject @ p.provide @ scoped)) then err ("undeclared key " ^ k)
           | Provide k ->
               see "provide" k;
               if reacting then err ("provide in reaction " ^ k);
               if not (mem k p.provide) then err ("undeclared provide " ^ k)
           | Spawn n -> see "spawn" n
           | Resource _ -> ()
-          | On (_, hs) -> List.iter (walk true) hs)
+          | On (_, hs, ports) -> List.iter (walk true ports) hs)
         es
     in
-    List.iter (walk false) p.paths;
+    List.iter (walk false []) p.paths;
     List.iter
       (fun (es, d) ->
         if d then

@@ -11,6 +11,8 @@ open Sym
 type web = Web
 type tool = Tool
 type listener = Listener
+type agent = Agent
+type restriction = Restriction
 
 let host = "dsh"
 let webServer : ([> `WebServer ], web put_cap) Port.t = Port.v ~host "webServer"
@@ -20,6 +22,10 @@ let credentials : ([> `Credentials ], read_cap) Port.t = Port.v ~host "credentia
 let connection : ([> `Connection ], read_cap) Port.t = Port.v ~host "connection"
 let deepseekAccount : ([> `DeepseekAccount ], read_cap) Port.t = Port.v ~host "deepseekAccount"
 let sessionTitle : ([> `SessionTitle ], read_cap) Port.t = Port.v ~host "sessionTitle"
+
+(* 作用域 agent: 实例是 agent/created 载荷里的 agent; restrict 落到它的 tools.restrict *)
+let agent : agent Scope.t = Scope.v ~host ~ports:[ "restrict" ] "agent"
+let restrict : (agent, restriction put_cap) Scope.port = Scope.port agent "restrict"
 
 module Make (S : Sym.S) = struct
   open S
@@ -37,6 +43,10 @@ module Make (S : Sym.S) = struct
       ([ ("name", name); ("description", description); ("parameters", parameters); ("output", output);
          ("execute", execute) ]
       @ opt "when" when_)
+
+  (* agent.restrict: { deny, allow? } 或 { allow } *)
+  let deny ?allow deny : restriction arg = shaped ([ ("deny", deny) ] @ opt "allow" allow)
+  let allow allow : restriction arg = shaped [ ("allow", allow) ]
 
   (* events: { event, handler } *)
   let listener ~event ~handler : listener arg = shaped [ ("event", event); ("handler", handler) ]

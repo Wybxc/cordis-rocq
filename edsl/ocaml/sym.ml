@@ -9,7 +9,10 @@
    - 宿主端口 (../hosts/<宿主>.json) 是另一种键 ('k, 'cap) Port.t, 由宿主模块 (如 dsh.ml) 定义. 它不是
      Key.t, 所以不能 provide, 也不能用 read/put; 只能用 read_port (cap 为 read_cap 时) 与 put_port
      (cap 为 'sh put_cap 时, 值是宿主模块的构造子造出的 'sh arg, 字段符合端口的形状). 插件用 ?ports 与
-     ?optional_ports 声明它用到的端口, 端口的 'k 与普通键共用 'a / 'o, 所以用到未声明的端口同样是类型错误. *)
+     ?optional_ports 声明它用到的端口, 端口的 'k 与普通键共用 'a / 'o, 所以用到未声明的端口同样是类型错误.
+   - 宿主的作用域 's Scope.t (交集生命期, docs/EDSL.md 10.9): on_scoped 的反应子 fiber 依赖作用域的实例, 处理器
+     收到一个见证 's here; 作用域端口 ('s, 'cap) Scope.port 只能经 put_scoped 用, 而 put_scoped 要这个见证, 所以
+     作用域端口在反应之外用不了 (见证逃出闭包的情形同 bad/escape.ml). *)
 
 module Key : sig
   type +'k t
@@ -41,6 +44,26 @@ end = struct
   let decl p = { dhost = p.host; dname = p.name }
   let decl_name d = d.dname
   let decl_host d = d.dhost
+end
+
+module Scope : sig
+  type 's t
+  type ('s, 'cap) port
+  val v : host:string -> ports:string list -> string -> 's t   (* 只供宿主模块用 *)
+  val name : _ t -> string
+  val host : _ t -> string
+  val ports : _ t -> string list
+  val port : 's t -> string -> ('s, 'cap) port
+  val port_name : (_, _) port -> string
+end = struct
+  type 's t = { host : string; name : string; ports : string list }
+  type ('s, 'cap) port = string
+  let v ~host ~ports name = { host; name; ports = List.sort compare ports }
+  let name s = s.name
+  let host s = s.host
+  let ports s = s.ports
+  let port s p = if List.mem p s.ports then p else invalid_arg ("no port " ^ p ^ " in scope " ^ s.name)
+  let port_name p = p
 end
 
 (* 插件的宿主: 由它声明的端口决定, 端口必须属于同一个宿主 *)
@@ -88,9 +111,17 @@ module type S = sig
   val read_port : ('a, read_cap) Port.t -> (value -> ('a, 'o, 'p) prog) -> ('a, 'o, 'p) prog
   val read_port_opt : ('o, read_cap) Port.t -> (value -> ('a, 'o, 'p) prog) -> ('a, 'o, 'p) prog
 
+  (* 宿主的作用域: on_scoped ev s of_ handler rest; of_ 由事件载荷算出作用域实例 *)
+  type 's here
+  val on_scoped :
+    string -> 's Scope.t -> (value -> value) -> (value -> 's here -> ('a, 'o, no_provide) prog) ->
+    ('a, 'o, 'p) prog -> ('a, 'o, 'p) prog
+  val put_scoped : 's here -> ('s, 'sh put_cap) Scope.port -> 'sh arg -> ('a, 'o, 'p) prog -> ('a, 'o, 'p) prog
+
   (* inject 列表是 inject 的键接着 ports, optional 列表是 optional 的键接着 optional_ports *)
+  (* ?host: 只用作用域、不用端口的插件要写明宿主; 写了就要与端口的宿主一致 *)
   val plugin :
-    name:string -> inject:'a Key.t list -> ?ports:'a Port.decl list -> optional:'o Key.t list ->
+    name:string -> ?host:string -> inject:'a Key.t list -> ?ports:'a Port.decl list -> optional:'o Key.t list ->
     ?optional_ports:'o Port.decl list -> provide:'p Key.t list -> ('a, 'o, 'p) prog -> plugin
 end
 

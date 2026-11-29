@@ -228,11 +228,9 @@ Racket 桩,分析器当作未知。载荷若捕获 `ctx`、碰 `globalThis` 或�
 
 ### 6.3 刻意不支持
 
-- **交集生命周期**(dsh-ops 把子 fiber 挂到别人的 agent 上):部分可由 view 化解,如 `restrict` 的贡献以 agent
-  为键,view 与存活的 agent 做 join;把子插件挂进别人的上下文不支持。
-  演算一侧已有编码(EXTENSIONS.md 第 3 节,`Ext/Intersect.v`):效应是带参数的反应 `I-React n i e` 起的子 fiber,
-  依赖 agent 的条目键;安全、包含、活性、恢复都已证,合流与核心一样不含反应。所以语言只差一个按事件载荷
-  实例化的 `on`,可以重新考虑支持。
+- ~~**交集生命周期**~~ 已支持(10.9):带作用域的反应 `(on ev (x) #:scope agent e …)` 即演算的 `I-React n i e`
+  加上对 agent 条目键的依赖(EXTENSIONS.md 第 3 节,`Ext/Intersect.v`);`tools.restrict` 是 agent 作用域的端口。
+  把子插件挂进别人的上下文(dsh-ops 的 `agent.ctx.plugin`)还没有端口。
 - **编排者**(dshmarket):需要另一套语言与义务。义务已经定下(O1–O5,`Ext/Orchestrator.v`),编排者是输入源
   而不是父 fiber,仍不放进插件 EDSL。
 - **元层**(猴补丁、`internal/get`、`internal/dispatch`):排除。
@@ -416,7 +414,7 @@ spawn。语义就是 Ext/Optional.v 的"在场集变化时一律重载",区别�
 也随卸载、中途失败和放弃加载按 LIFO 撤销。checker 的 A 类见证(先登记一批路由、最后才统一登记撤销,中途
 撞名就泄漏)和 R1(先做效应、后登记逆)在这种写法下写不出来。宿主拒绝登记时抛错,即演算中被拒的操作,
 加载失败并撤销已经登记的部分。端口没有冻结部分,不能 `read`;EDSL 插件也不能 `provide` 端口键。
-`tools.restrict` 要 agent 的作用域,属于交集生命期,还没有端口。
+`tools.restrict` 要 agent 的作用域,属于交集生命期,~~还没有端口~~ 已是 agent 作用域的端口(10.9)。
 
 改写 whale-widget 时(10.7)又加了两种端口:
 
@@ -559,6 +557,68 @@ P2 那一行是 `errors/ViewFail.v` 的 VClear(失败只对它所在的视图有
 插件后 7 项照过);真实宿主上用生成的插件重跑 `edsl-demo`、`p2-edsl-demo`、`edsl-whale` 三个场景,结果与
 手写版相同(10.6、10.7 的表)。
 
+### 10.9 交集生命期(2026-11-29)
+
+插件 P 给 agent A 挂的效应(如 `tools.restrict`)要在 P 与 A 任一方结束时撤销,生命期是两者的交集。
+演算的编码(EXTENSIONS.md 第 3 节,`Ext/Intersect.v`,安全、包含、活性、恢复已证):效应是 P 的反应子 fiber,
+处理器按事件载荷实例化(`I-React n i e`),子 fiber 依赖 A 的条目键;P 卸载时等子 fiber 退出,A 离开时子 fiber
+的目标变为 ⊥,而守卫 `held` 保证在效应撤销之前 A 一项也不撤销。
+
+**语言。** `on` 可以带作用域:
+
+```racket
+(define-plugin edsl-dsh-gate
+  #:host dsh
+  (on "agent/created" (ev) #:scope agent (field ev agent)
+    (put restrict (record [deny (list "edsl_demo_echo")]))))
+```
+
+`#:scope s e`:反应子 fiber 依赖作用域 `s` 的实例 `e`(`e` 可以用载荷 `ev`)。作用域及其端口在宿主的端口表里
+声明(`hosts/dsh.json` 的 `scopes`;dsh 的 `agent` 作用域有一个端口 `restrict`,形状 `{deny, allow?}` 或
+`{allow}`)。作用域端口只能在这样的反应里 put。OCaml 版是 `on_scoped ev agent (fun ev -> field ev "agent")
+(fun _ here -> put_scoped here restrict (D.deny …) done_)`:处理器收到见证 `'s here`,`put_scoped` 要它,所以
+作用域端口在反应之外用不了;`Scope.port` 也不是 `Port.t`,`put_port` 不收。插件只用作用域、不用端口时,OCaml
+用 `~host` 写明宿主。两版输出逐字相同。反例 `racket/bad/scope-{outside,unknown,shape}.rkt`、
+`ocaml/bad/scope_outside.ml` 都被拒绝。
+
+生成的 JS 是 `I.on(ev, handler, { name, of, ports })`,`of` 由载荷算出作用域实例。
+
+**rt.js。** 照演算的编码实现:子 fiber 另外 inject 键 `agent#<id>`(agent 提供它),`restrict` 的 put 是这个
+绑定上的一条贡献。`test/scope.js`(5 项)检查两个方向的撤销,以及守卫:agent 卸载时,在限制撤销之前它连
+比 provide 更晚的资源都不释放(50 个随机调度);把 `held` 去掉,这一项即失败。
+
+**Cordis 适配层。** 作用域由宿主声明(`defineScope`,dsh 的在 `runtime/dsh.js`):如何从实例取上下文
+(`agent.ctx`)、实例是否还在、怎样观察它结束(`agent/disposed`,载荷的 agent 是同一个对象)。反应子 fiber 是
+P 的子 fiber,P 卸载时随撤销栈撤销;同时监视实例结束,结束即 dispose 子 fiber。子 fiber 里 put 到 `restrict`,
+落到 `agent.ctx` 的 `tools.restrict(filter)`,返回的 disposer 进撤销栈。宿主插件的事件载荷是宿主的对象,
+不冻结。`test/scope.mjs`(真实 Cordis,agent 是一个 fiber,7 项,含前端生成的 gate):两个方向的撤销、两个
+agent 互不影响、宿主拒绝(空过滤器)时反应子 fiber 失败而插件与 agent 照常、形状不符在运行时拒绝;不监视
+`agent/disposed` 时,agent 先结束那一项即失败。
+
+与演算差的一点:演算保证效应撤销之前 agent 一项也不撤销;Cordis 上 agent 不是 EDSL 的 fiber,它的卸载
+不等我们的子 fiber。好在 dsh 的限制登记在 agent 自己的作用域上,agent 结束时宿主连同作用域一起拆掉,
+不会残留;剩下的只是次序,不是泄漏。演算里 agent 结束后子 fiber 停在 Inactive,直到 P 卸载才移除;适配层
+直接 dispose 它(EXTENSIONS.md 3.2 的"一次性"语义),dsh 的 agent id 不复用,两者没有区别。
+
+**在真实宿主上的结果**(`edsl/dsh/gate/`,场景 `checker/real/scenarios/edsl-gate.json`,先装演示插件;
+驱动新增 `agentCreate`、`agentDispose`、`agentTool`:在一个属主 fiber 里 `agentLoop.create(id)` 建 agent,
+dispose 属主即结束 agent,`tools.get(name, agent)` 看 agent 作用域里的工具):
+
+| 步骤 | 结果 |
+|---|---|
+| 建 a1、a2 | 演示插件的工具在 a1、a2 中都看不见,全局仍在;每个 agent 一个反应子 fiber |
+| a1 结束 | 它的反应子 fiber 移除;a2 仍受限 |
+| 停用插件 | a2 中重新看得见;`agent/created` 上没有它的监听器 |
+| 再启用 | a2(早于插件)不受限:反应只对之后的事件;新建的 a3 受限 |
+| agent 都结束 | 没有残留的反应子 fiber |
+
+对照 dsh-windows-mcp:它的限制只在 `agent/disposed` 时释放,插件卸载时不释放(PLUGIN-AUDIT,`lib/index.js`
+515–566);"停用插件"那一行就是它漏掉的方向。windows-mcp 还会在启用时对已有的 agent 补上限制(经
+`agents.list()`);EDSL 的反应只回应事件,这一点要另加一个"对已有实例"的入口,还没有做。
+
+还没有做的:rt.js 对拍接 `Intersect.v`;作用域只有 dsh 的 `agent` 一个,端口只有 `restrict`(`agent.ctx.plugin`
+之类挂子插件的还没有);"对已有实例补做"的入口。
+
 ## 11. 待定问题
 
 1. **宿主语言**:第 4.2 节的两步走是否成立,取决于抽取路线。
@@ -582,7 +642,7 @@ P2 那一行是 `errors/ViewFail.v` 的 VClear(失败只对它所在的视图有
 | **外部读取 `EExt`**(`Async.v`、`AsyncKind.v`) | 没有 | 签名加 `ext/r`;分析器对任意世界检查有界与完整提供(`ebounded_unfold`、`eadp_unfold`);失败报告区分外部拒绝、程序失败、操作失败 |
 | **键卫生**(keys/,K1–K3):提供的键默认只给子树,显式导出;私有键按实例区分;导出名有多个提供者时冲突是确定的值 | 键是全局名字;安装时同时提供即抛错,`provide` 冲突即 `EConflict` 失败 | 签名区分私有与导出、`Local` 与 `Global` 依赖;链接期检查改为按作用域;垫片实现名字解析与 `X-Divert`/`X-Leave` 的改绑 |
 | **贡献键**(CONTRIB.md,E6a–E6d):贡献带宿主填写的标记;私有名按 `(tag, name)` 区分,公开名冲突是确定的值;中间件链按规范次序 | `put` 往无标记的多重集里加;次序与冲突由 view 自己处理 | `put` 由垫片打标记;区分私有名与公开名;链式贡献按 `chain_perm` 的规范次序。谓词贡献(6.2 第 3 条)放进推导函数 |
-| **带参数的反应**(`Ext/Intersect.v`) | `on` 的处理器是静态的 | 可选:`on` 按事件载荷实例化子组件,支持交集生命期(6.3) |
+| **带参数的反应**(`Ext/Intersect.v`) | **已完成**(10.9):`on` 带作用域时按事件载荷实例化,子 fiber 依赖作用域实例的条目键 | rt.js 对拍还没有接 `Intersect.v` 的规则(要从 `Ext/Intersect.v` 抽取 `istep`,用例里加带载荷的事件) |
 
 垫片的改动应当先于签名的改动做,这样上表每一行的改动都有对照物可测。`rt.js` 与抽取的 `step` 的对拍已经有了
 (第 8 节),它找到并修掉了一处守卫的 bug:`_undo` 原先只在撤到 provide 那一项时才等依赖者,演算的 `held`

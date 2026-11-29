@@ -7,7 +7,7 @@ export DUNE_BUILD_DIR=${DUNE_BUILD_DIR:-/tmp/edsl-ocaml-build}   # /mnt 上 dune
 
 echo "### Racket"
 ( cd racket && raco make examples.rkt dsh.rkt gen.rkt && racket gen.rkt examples.rkt >/dev/null && racket gen.rkt dsh.rkt >/dev/null )
-for f in key escape react port-read port-provide port-shape port-literal; do
+for f in key escape react port-read port-provide port-shape port-literal scope-outside scope-unknown scope-shape; do
   if (cd racket && raco make "bad/$f.rkt" 2>/tmp/err); then echo "bad/$f.rkt 不应通过"; exit 1; fi
   echo "rejected bad/$f.rkt: $(head -1 /tmp/err)"
 done
@@ -32,10 +32,12 @@ done
 echo "### 生命周期测试"
 node test/run.js out/racket/examples.js
 node test/run.js out/ocaml/examples.js
+node test/scope.js
 
 echo "### 真实的 Cordis (经 runtime/cordis.js)"
 [ -d ../checker/.vendor ] || sh ../checker/setup.sh
 ( cd .. && node --no-warnings --import ./checker/register.mjs edsl/test/cordis.mjs edsl/out/racket/examples.js )
+( cd .. && node --no-warnings --import ./checker/register.mjs edsl/test/scope.mjs )
 
 echo "### dsh-whale-widget 的 EDSL 改写 (真实的 Cordis, 宿主服务是桩)"
 if [ -f "${WHALE_ORIG:-${PLUGINS_ROOT:-/mnt/d/dsh-plugins}/dsh-whale-widget/0.4.2/package/lib/index.js}" ]; then

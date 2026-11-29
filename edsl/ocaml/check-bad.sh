@@ -1,11 +1,11 @@
 #!/bin/sh
-# 反例: key, react 与三个 port_* 应当在类型检查时被拒绝 (escape 除外, 见文件注释); 后两个由分析器拒绝.
+# 反例: key, react, 三个 port_* 与 scope_outside 应当在类型检查时被拒绝 (escape 除外, 见文件注释); 后两个由分析器拒绝.
 cd "$(dirname "$0")"
 T=$(mktemp -d)
 cp sym.ml keys.ml interp.ml dsh.ml bad/*.ml "$T"
 ( cd "$T"
   ocamlc -c sym.ml keys.ml interp.ml dsh.ml
-  for f in key react escape port_read port_provide port_shape; do
+  for f in key react escape port_read port_provide port_shape scope_outside; do
     echo "== bad/$f.ml"
     ocamlc -c "$f.ml" 2>&1 | grep -v '^ *[0-9]* |' | grep -v '^ *\^' | head -8
   done

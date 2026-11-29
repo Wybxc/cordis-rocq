@@ -26,6 +26,11 @@
 //   { op: 'epoch', id, label }      记下条目根 fiber 的 epoch (inject 的服务实例 uid); 前后不同即被连带重启过
 //   { op: 'indexInject', match, label }   收集一次 webserver/index-inject 表, 记下含 match 的行数
 //   { op: 'config', id, merge }     改条目配置 (与现有配置按顶层键浅合并); 只改 volatile 节时热更新
+//   { op: 'agentCreate', id }             驱动起一个属主 fiber, 在其中 agentLoop.create(id) 建一个 agent (与 session);
+//                                         agent 归属主 fiber 所有, 建成时发 agent/created
+//   { op: 'agentDispose', id }            dispose 属主 fiber: agent 随之注销, 发 agent/disposed
+//   { op: 'agentTool', id, name, label }  工具 name 在 agent id 的作用域里看不看得见 (tools.get(name, agent)),
+//                                         以及全局层上在不在
 //   { op: 'done' }                        写出结果
 //
 // 驱动不 inject 任何服务, 每次用到 webServer 时再读: 这样场景可以停用 webServer 的提供者 (服务晚到),
@@ -45,6 +50,7 @@ export function apply(ctx) {
   const steps = JSON.parse(fs.readFileSync(scenarioFile, 'utf8'))
   const log = []
   const squats = new Map()
+  const agents = new Map()
   const record = (entry) => {
     log.push({ t: Date.now(), ...entry })
     fs.writeFileSync(outFile, JSON.stringify(log, null, 1))
@@ -271,6 +277,32 @@ export function apply(ctx) {
             break
           }
           case 'fibers': record({ op: 'fibers', label: step.label, id: step.id, ...entryFibers(step.id) }); break
+          case 'agentCreate': {
+            let done
+            const made = new Promise((r) => { done = r })
+            const owner = ctx.plugin({
+              name: `driver-agent-${step.id}`,
+              apply: (c) => { c.get('agentLoop').create(step.id).then((agent) => done({ agent }), (error) => done({ error })) },
+            })
+            const { agent, error } = await made
+            if (error) throw error
+            agents.set(step.id, { agent, owner })
+            record({ op: 'agentCreate', id: step.id, note: 'created' })
+            break
+          }
+          case 'agentDispose': {
+            await agents.get(step.id).owner.dispose()
+            agents.delete(step.id)
+            record({ op: 'agentDispose', id: step.id })
+            break
+          }
+          case 'agentTool': {
+            const tools = ctx.get('tools')
+            const agent = agents.get(step.id)?.agent
+            record({ op: 'agentTool', label: step.label, id: step.id, name: step.name,
+                     scoped: agent ? !!tools.get(step.name, agent) : null, global: !!tools.get(step.name) })
+            break
+          }
           case 'done': record({ op: 'done' }); break
         }
       } catch (e) {

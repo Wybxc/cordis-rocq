@@ -36,6 +36,11 @@
 //     端口默认没有冻结部分,不能 read;声明了 read 的端口(宿主服务本身作为能力交给载荷,如 dsh 的
 //     credentials)read 得到 read(service)。EDSL 插件不能 provide 端口键。
 //     service 为 null 的端口是环境端口(如事件总线):不对应宿主服务,不进 Cordis 的 inject,总在场。
+//   - 作用域(交集生命期,EXTENSIONS.md 第 3 节):宿主的作用域(如 dsh 的 agent)由 defineScope 声明。
+//     带作用域的反应 I.on(ev, h, { name, of, ports }) 的子 fiber 是本 fiber 的子 fiber(本 fiber 卸载时随之
+//     撤销),同时监视作用域实例(of(载荷))的结束,结束即 dispose 子 fiber。子 fiber 里 put 到作用域端口的,
+//     落到作用域实例自己的上下文上(如 agent.ctx 的 tools.restrict)。演算还保证作用域实例在效应撤销之前
+//     一项也不撤销(held);作用域实例不是 EDSL 的 fiber,Cordis 上做不到这一点,见 docs/EDSL.md 10.9。
 // 贡献与提供的值经 rt.js 的 seal 包装,撤销时作废(宿主缓存的闭包随之失效)。
 
 const { I, payload, freeze, seal, handle, release, unwrap } = require("./rt.js");
@@ -53,6 +58,15 @@ function definePort(host, key, port) {
   if (!hosts.has(host)) hosts.set(host, new Map());
   hosts.get(host).set(key, port);
 }
+// 宿主的作用域:host -> name -> { ctxOf(v), alive(v), watch(ctx, v, end) -> off, ports: { name: port } }
+const scopes = new Map();
+function defineScope(host, name, scope) {
+  if (!scopes.has(host)) scopes.set(host, new Map());
+  scopes.get(host).set(name, scope);
+}
+const scopeOf = (plugin, name) => (plugin.host ? scopes.get(plugin.host)?.get(name) : undefined);
+const once = (f) => { let done = false; return () => { if (done) return; done = true; return f(); }; };
+
 // 插件 plugin 的键 k 是不是端口
 const portOf = (plugin, k) => (plugin.host ? hosts.get(plugin.host)?.get(k) : undefined);
 const ambient = (plugin, k) => portOf(plugin, k)?.service === null;
@@ -136,6 +150,9 @@ function makeApply(plugin, present) {
       };
 
       const binding = (key, own) => {
+        // 带作用域的反应里的作用域端口:落到作用域实例的上下文上
+        const sc = plugin.scope;
+        if (sc && sc.ports.includes(key)) return { port: sc.def.ports[key], service: sc.def.ctxOf(sc.value) };
         if (inject.includes(key)) {
           const port = portOf(plugin, key);
           if (!port) return ctx[svc(key)];
@@ -209,11 +226,26 @@ function makeApply(plugin, present) {
               name: `${plugin.name}/on:${String(ins.event)}`, host: plugin.host, inject, optional: [], provide: [],
               body: null,
             };
+            const sc = ins.scope ? scopeOf(plugin, ins.scope.name) : null;
+            if (ins.scope && !sc) throw new Error(`unknown scope ${ins.scope.name}`);
             const off = detach(ctx, ctx.on(ins.event, (arg) => {
               if (dead) return;
-              const child = ctx.plugin(toCordis({ ...react, body: () => ins.handler(freeze(arg)) }));
-              const dispose = detach(ctx, child.dispose);
+              // 宿主插件的事件载荷是宿主的对象(如 agent),不冻结
+              const a = plugin.host ? arg : freeze(arg);
+              let child = { ...react, body: () => ins.handler(a) };
+              let v;
+              if (sc) {
+                v = ins.scope.of(a);
+                if (!sc.alive(v)) return; // 作用域实例已经不在:目标为 ⊥,不加载
+                child = { ...child, scope: { def: sc, value: v, ports: ins.scope.ports } };
+              }
+              const fib = ctx.plugin(toCordis(child));
+              const dispose = once(detach(ctx, fib.dispose));
               acc.unshift(() => dispose());
+              if (sc) {
+                const end = detach(ctx, sc.watch(ctx, v, () => dispose()));
+                acc.unshift(() => end());
+              }
             }));
             acc.unshift(() => off());
             return undefined;
@@ -303,4 +335,4 @@ function contributions(ctx, key) {
   return b ? b.C.map((e) => e.value) : null;
 }
 
-module.exports = { I, payload, toCordis, contributions, resources, svc, hooks, Binding, definePort };
+module.exports = { I, payload, toCordis, contributions, resources, svc, hooks, Binding, definePort, defineScope };

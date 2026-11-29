@@ -60,6 +60,8 @@ sh run.sh edsl-demo scenarios/edsl-demo.json link:/mnt/d/cordis-rocq/edsl/dsh/de
 # 适配层跟上 ViewFail 之后, 演示插件 (无可选依赖) 的 P2: 撞名失败后重启 webServer 即恢复
 node make-fault-restart.mjs edsl-demo /edsl-demo /edsl-demo/a /edsl-demo/b > scenarios/p2-edsl-demo.json
 sh run.sh p2-edsl-demo scenarios/p2-edsl-demo.json link:/mnt/d/cordis-rocq/edsl/dsh/demo
+# 交集生命期 (edsl/dsh/gate): 驱动建 agent, 看演示插件的工具在 agent 作用域里是否被限制, agent 或插件结束即撤
+sh run.sh edsl-gate scenarios/edsl-gate.json link:/mnt/d/cordis-rocq/edsl/dsh/demo link:/mnt/d/cordis-rocq/edsl/dsh/gate
 # dsh-whale-widget 的 EDSL 改写 (edsl/dsh/whale): 与 whale.json, p2-whale.json, whale-index-inject.json 和进程级状态对照
 sh run.sh edsl-whale scenarios/edsl-whale.json link:/mnt/d/cordis-rocq/edsl/dsh/whale
 # P5 非默认配置: 热更新打开 prime-memory 的封印工具组, 再带配置重启, 最后停用

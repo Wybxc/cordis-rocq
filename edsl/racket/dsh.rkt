@@ -14,6 +14,13 @@
                      [output (record [schema (record [type "string"])] [render (js "dsh/demo/payload.cjs" "render")])]
                      [execute (js "dsh/demo/payload.cjs" "execute" "tool")])))
 
+;; 交集生命期 (docs/EDSL.md 10.9): 每个 agent 都看不到演示插件的工具. 反应子 fiber 依赖这个 agent,
+;; 限制登记在 agent 自己的作用域上, agent 结束或本插件卸载即撤销.
+(define-plugin edsl-dsh-gate
+  #:host dsh
+  (on "agent/created" (ev) #:scope agent (field ev agent)
+    (put restrict (record [deny (list "edsl_demo_echo")]))))
+
 ;; dsh-whale-widget 0.4.2 的改写 (docs/EDSL.md 10.7). 业务逻辑原样取自发布包, 见 ../dsh/whale/engine.cjs.
 ;; 内层: 原插件 root.inject 回调的部分. 四个服务作为能力交给资源; 资源记下原插件的路由, 监听器与
 ;; tapIndex, 这里逐项登记. 记下的清单与这里的不同时获取失败.

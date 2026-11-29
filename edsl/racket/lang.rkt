@@ -9,14 +9,20 @@
 ;;; runtime/dsh.js 用同一张表). 端口只能写在 #:inject 或 #:optional 中; 不能 provide; 只有标了 read 的
 ;;; 端口能 read (得到宿主服务本身); put 的值必须写成 record 字面量, 字段要符合端口的某一种形状.
 ;;; 没有 #:host 的插件, 同名的键仍是普通的 EDSL 键.
+;;;
+;;; 宿主的作用域 (交集生命期, docs/EDSL.md 10.9): (on ev (x) #:scope s e body ...) 的反应子 fiber 依赖作用域 s
+;;; 的实例 e (e 可以用 x), 实例与插件任一方结束即撤销. 作用域 s 在端口表的 scopes 中声明, 它的端口只能在
+;;; 这样的反应里 put (形状检查同上), 别处一律报错.
 
 (require (for-syntax racket/base racket/list racket/string syntax/parse json racket/runtime-path)
          racket/stxparam "sym.rkt")
 
-;; (list inject optional provide ports), 前三项是符号列表, ports 是端口表 (无宿主时为空表);
-;; 在 define-plugin 外为 #f
+;; (list inject optional provide ports scopes), 前三项是符号列表, ports 与 scopes 是端口表的两部分
+;; (无宿主时为空表); 在 define-plugin 外为 #f
 (define-syntax-parameter declared #f)
 (define-syntax-parameter reacting? #f)
+;; 带作用域的反应里: 该作用域的端口表 (符号 -> jsexpr); 别处为 #f
+(define-syntax-parameter in-scope #f)
 
 (begin-for-syntax
   (define-runtime-path hosts-dir "../hosts")
@@ -28,12 +34,21 @@
   (define (port-spec k)
     (define d (syntax-parameter-value #'declared))
     (hash-ref (cadddr d) (syntax-e k) #f))
+  ;; 当前反应的作用域端口
+  (define (scope-port-spec k)
+    (define sc (syntax-parameter-value #'in-scope))
+    (and sc (hash-ref sc (syntax-e k) #f)))
+  ;; k 是不是宿主某个作用域的端口 (用在作用域外时报错)
+  (define (scope-port-elsewhere k)
+    (define d (syntax-parameter-value #'declared))
+    (for/first ([(name sc) (in-hash (list-ref d 4))]
+                #:when (hash-ref (hash-ref sc 'ports) (syntax-e k) #f))
+      name))
   (define (port-read! who k)
     (define spec (port-spec k))
     (when (and spec (not (hash-ref spec 'read #f)))
       (raise-syntax-error who (format "端口 ~a 不能 read" (syntax-e k)) k)))
-  (define (port-put! k e)
-    (define spec (port-spec k))
+  (define (port-put! k e [spec (port-spec k)])
     (when spec
       (define shapes (hash-ref spec 'put #f))
       (unless shapes (raise-syntax-error 'put (format "端口 ~a 不能 put" (syntax-e k)) k))
@@ -81,14 +96,17 @@
               (~optional (~seq #:provide (p:id ...))))
         ...
         body ...)
-     (define ports (if (attribute h) (load-host 'define-plugin #'h) (hasheq)))
+     (define table (if (attribute h) (load-host 'define-plugin #'h) (hasheq)))
+     (define ports (hash-ref table 'ports (hasheq)))
+     (define scopes (hash-ref table 'scopes (hasheq)))
      (for ([k (or (attribute p) '())] #:when (hash-ref ports (syntax-e k) #f))
        (raise-syntax-error 'define-plugin (format "端口 ~a 由宿主提供, 不能写进 #:provide" (syntax-e k)) k))
      (with-syntax ([(i ...) (or (attribute i) '())]
                    [(o ...) (or (attribute o) '())]
                    [(p ...) (or (attribute p) '())]
                    [host (and (attribute h) (symbol->string (syntax-e #'h)))]
-                   [ports ports])
+                   [ports ports]
+                   [scopes scopes])
        #'(define name
            (plugin (symbol->string 'name)
                    host
@@ -96,7 +114,7 @@
                    (list (symbol->string 'o) ...)
                    (list (symbol->string 'p) ...)
                    (λ ()
-                     (syntax-parameterize ([declared (list '(i ...) '(o ...) '(p ...) 'ports)])
+                     (syntax-parameterize ([declared (list '(i ...) '(o ...) '(p ...) 'ports 'scopes)])
                        (stmts body ...))))))]))
 
 ;; 语句序列 -> 程序
@@ -113,6 +131,13 @@
      (port-read! 'read? #'k)
      #'(read?/r (symbol->string 'k) (λ (x) (stmts rest ...)))]
     [(_ (put k:id e) rest ...)
+     #:when (scope-port-spec #'k)
+     (port-put! #'k #'e (scope-port-spec #'k))
+     #'(put/r (symbol->string 'k) (expr e) (stmts rest ...))]
+    [(_ (put k:id e) rest ...)
+     (define sc (scope-port-elsewhere #'k))
+     (when sc
+       (raise-syntax-error 'put (format "端口 ~a 只能在 #:scope ~a 的反应里 put" (syntax-e #'k) sc) #'k))
      (check-key! 'put #'k '(inject provide))
      (port-put! #'k #'e)
      #'(put/r (symbol->string 'k) (expr e) (stmts rest ...))]
@@ -125,9 +150,19 @@
      #'(provide/r (symbol->string 'k) (expr e) (stmts rest ...))]
     [(_ (spawn c:id) rest ...)
      #'(spawn/r c (stmts rest ...))]
+    [(_ (on ev:str (x:id) #:scope s:id e body ...) rest ...)
+     (define d (syntax-parameter-value #'declared))
+     (define sc (hash-ref (list-ref d 4) (syntax-e #'s) #f))
+     (unless sc (raise-syntax-error 'on (format "宿主没有作用域 ~a (要 #:host 且端口表的 scopes 中有它)" (syntax-e #'s)) #'s))
+     (with-syntax ([sports (hash-ref sc 'ports)]
+                   [(pn ...) (sort (map symbol->string (hash-keys (hash-ref sc 'ports))) string<?)])
+       #'(on/r 'ev (λ (x) (syntax-parameterize ([reacting? #t] [in-scope 'sports]) (stmts body ...)))
+               (stmts rest ...)
+               (list (symbol->string 's) (λ (x) (expr e)) (list pn ...))))]
     [(_ (on ev:str (x:id) body ...) rest ...)
-     #'(on/r 'ev (λ (x) (syntax-parameterize ([reacting? #t]) (stmts body ...)))
-             (stmts rest ...))]
+     #'(on/r 'ev (λ (x) (syntax-parameterize ([reacting? #t] [in-scope #f]) (stmts body ...)))
+             (stmts rest ...)
+             #f)]
     [(_ (x:id <- resource path:str e ...) rest ...)
      #'(resource/r 'path (list (expr e) ...) (λ (x) (stmts rest ...)))]
     [(_ (resource path:str e ...) rest ...)

@@ -16,6 +16,7 @@ for (const e of JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))) {
   if (e.op === 'squatSection' || e.op === 'unsquatSection') bits.push(e.name)
   if (e.op === 'indexInject') bits.push(`index-inject 行 ${e.rows} (表共 ${e.total} 行, 经 ${e.via})`)
   if (e.op === 'config') bits.push(JSON.stringify(e.merge))
+  if (e.op === 'agentTool') bits.push(`${e.name} 在 agent ${e.id} 中${e.scoped === null ? '(没有这个 agent)' : e.scoped ? '看得见' : '看不见'}, 全局${e.global ? '有' : '无'}`)
   if (e.note) bits.push(e.note)
   if (e.op === 'epoch') bits.push(`${e.id} epoch=${e.epoch} inject=[${(e.inject ?? []).join(',')}]`)
   if (e.services) bits.push(`${e.services.length} 个服务 (完整数据见 out.json)`)

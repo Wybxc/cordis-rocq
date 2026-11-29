@@ -31,6 +31,14 @@ module Make (S : Sym.S) = struct
                done_))
         : ([ `WebServer | `Tools ], _, _) prog)
 
+  (* 交集生命期: 每个 agent 都看不到演示插件的工具, agent 结束或本插件卸载即撤销 *)
+  let gate =
+    plugin ~name:"edsl-dsh-gate" ~host:Dsh.host ~inject:[] ~optional:[] ~provide:[]
+      (on_scoped "agent/created" agent (fun ev -> field ev "agent")
+         (fun _ here -> put_scoped here restrict (D.deny (list [ str "edsl_demo_echo" ])) done_)
+         done_
+        : (_, _, _) prog)
+
   (* dsh-whale-widget 0.4.2 的改写. 内层: 原插件 root.inject 回调的部分 *)
   let w = "dsh/whale/payload.cjs"
 
@@ -68,5 +76,5 @@ module Make (S : Sym.S) = struct
                  (spawn whale_core done_)))
         : ([ `Events ], _, _) prog)
 
-  let plugins = [ demo; whale_core; whale ]
+  let plugins = [ demo; gate; whale_core; whale ]
 end

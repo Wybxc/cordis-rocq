@@ -68,8 +68,14 @@
        (λ (k e p) (λ (g) (let* ([e (e g)] [p (p g)]) `(put ,k ,e ,p))))
        (λ (k e p) (λ (g) (let* ([e (e g)] [p (p g)]) `(provide ,k ,e ,p))))
        (λ (c p) (λ (g) `(spawn ,(plugin-name c) ,(p g))))
-       (λ (ev κ p) (λ (g) (let*-values ([(x h) (bind-var g κ)] [(p) (p g)])
-                            `(on ,ev ,x ,h ,p))))
+       (λ (ev κ p sc)
+         (λ (g)
+           (define x (string->symbol (fresh-var! g)))
+           (define xr (λ (g) `(var ,x)))
+           (define sco (and sc `(scope ,(car sc) ,(((cadr sc) xr) g) (ports ,@(caddr sc)))))
+           (define h ((κ xr) g))
+           (define rest (p g))
+           (if sco `(on ,ev ,x ,sco ,h ,rest) `(on ,ev ,x ,h ,rest))))
        (λ (path args κ) (λ (g) (let*-values ([(as) (for/list ([a args]) (a g))] [(x b) (bind-var g κ)])
                                  `(resource ,path ,as ,x ,b))))
        (λ (c a b) (λ (g) (let* ([c (c g)] [a (a g)] [b (b g)]) `(if ,c ,a ,b))))
@@ -117,11 +123,15 @@
        (λ (c p) (λ (g ind d)
                   (cons (ln ind (format "yield I.spawn(~a);" (js-ident (plugin-name c))))
                         (p g ind d))))
-       (λ (ev κ p) (λ (g ind d)
+       (λ (ev κ p sc) (λ (g ind d)
                      (define x (fresh-var! g))
                      (define head (ln ind (format "yield I.on(~a, function* (~a) {" (json-str ev) x)))
+                     (define sco (and sc (format "{\"name\": ~a, \"of\": (~a) => ~a, \"ports\": ~a}"
+                                                 (json-str (car sc)) x (((cadr sc) (λ (g) x)) g)
+                                                 (js-array (caddr sc)))))
                      (define h ((κ (λ (g) x)) g (add1 ind) "return;"))
-                     (append (list head) h (list (ln ind "});")) (p g ind d))))
+                     (define tail (if sco (format "}, ~a);" sco) "});"))
+                     (append (list head) h (list (ln ind tail)) (p g ind d))))
        (λ (path args κ) (λ (g ind d)
                           (define as (string-join (for/list ([a args]) (a g)) ", "))
                           (define x (fresh-var! g))
@@ -192,7 +202,7 @@
        (λ (k e p) (prefix `(put ,k) p))
        (λ (k e p) (prefix `(provide ,k) p))
        (λ (c p) (prefix `(spawn ,(plugin-name c)) p))
-       (λ (ev κ p) (prefix `(on ,ev ,(κ 'sym)) p))
+       (λ (ev κ p sc) (prefix `(on ,ev ,(κ 'sym) ,(if sc (caddr sc) '())) p))
        (λ (path args κ) (prefix `(resource ,path) (κ 'sym)))
        (λ (c a b) (append a b))
        (λ (a b) (append* (for/list ([pa a])
@@ -211,7 +221,8 @@
   (define seen (make-hash)) ; 种类 -> 键集合
   (define (see! kind k) (hash-update! seen kind (λ (s) (cons k s)) '()))
   ;; 走一条路径 (反应中的路径 reacting? = #t)
-  (define (walk path reacting?)
+  ;; scoped: 当前反应的作用域端口 (可以 put, 不必声明)
+  (define (walk path reacting? [scoped '()])
     (for ([ev path] #:unless (symbol? ev))
       (case (car ev)
         [(read) (see! 'read (cadr ev))
@@ -219,13 +230,13 @@
         [(read?) (see! 'read? (cadr ev))
                  (unless (member (cadr ev) opt) (err! "undeclared optional key ~a" (cadr ev)))]
         [(put) (see! 'put (cadr ev))
-               (unless (member (cadr ev) (append inj prv)) (err! "undeclared key ~a" (cadr ev)))]
+               (unless (member (cadr ev) (append inj prv scoped)) (err! "undeclared key ~a" (cadr ev)))]
         [(provide) (see! 'provide (cadr ev))
                    (when reacting? (err! "provide in reaction ~a" (cadr ev)))
                    (unless (member (cadr ev) prv) (err! "undeclared provide ~a" (cadr ev)))]
         [(spawn) (see! 'spawn (cadr ev))]
         [(resource) (void)]
-        [(on) (for ([h (caddr ev)]) (walk h #t))])))
+        [(on) (for ([h (caddr ev)]) (walk h #t (cadddr ev)))])))
   (for ([path paths]) (walk path #f))
   ;; 完整提供: 每条到达 done 的路径恰好提供每个声明的键一次
   (for ([path paths] #:when (eq? (last path) 'done))

@@ -21,7 +21,11 @@ const I = {
   put: (key, value) => ({ op: "put", key, value }),
   provide: (key, value) => ({ op: "provide", key, value }),
   spawn: (plugin) => ({ op: "spawn", plugin }),
-  on: (event, handler) => ({ op: "on", event, handler }),
+  // scope(可选):{ name, of, ports }。带作用域的反应(交集生命期,EXTENSIONS.md 第 3 节):子 fiber 按事件
+  // 载荷实例化(I-React n i e),另外依赖作用域实例的条目键 `${name}#${of(载荷)}`;处理器里 put 到 ports 中的
+  // 名字,落到这个条目上(演算的编码:Restrict a 依赖 entry a,在 a 的注册表里登记一项)。于是作用域实例
+  // 与插件任一方结束,效应都撤销;且守卫 held 保证效应撤销之前,作用域实例一项也不撤销。
+  on: (event, handler, scope = null) => ({ op: "on", event, handler, scope }),
   resource: (mod, args) => ({ op: "resource", mod, args }),
   fail: (why) => ({ op: "fail", why }),
   // 载荷闭包:加载时不运行任何载荷代码(连 require 也不做),宿主第一次调用时才构造。
@@ -145,10 +149,15 @@ class Manager {
       for (const u of [...f.acc]) {
         if (u.kind !== "on" || u.event !== event) continue;
         const p = f.plugin;
-        const child = {
+        const a = freeze(arg);
+        let child = {
           name: `${p.name}/on:${event}`, inject: p.inject, optional: p.optional,
-          provide: [], body: () => u.handler(freeze(arg)),
+          provide: [], body: () => u.handler(a),
         };
+        if (u.scope) {
+          const key = `${u.scope.name}#${u.scope.of(a)}`;
+          child = { ...child, inject: [...p.inject, key], scope: { key, ports: u.scope.ports } };
+        }
         const m = this._add(child, f.id);
         f.acc.unshift({ kind: "spawn", child: m });
       }
@@ -241,12 +250,15 @@ class Manager {
         return `read ${ins.key}`;
       }
       case "put": {
-        const b = this._resolve(f, ins.key);
-        if (!b) return this._fail(f, `cannot resolve ${ins.key}`);
+        // 作用域端口:落到作用域实例的条目上,贡献记下端口名
+        const sc = f.plugin.scope && f.plugin.scope.ports.includes(ins.key) ? f.plugin.scope : null;
+        const key = sc ? sc.key : ins.key;
+        const b = this._resolve(f, key);
+        if (!b) return this._fail(f, `cannot resolve ${key}`);
         const token = this.fresh();
         const cell = { revoked: false, who: `${f.plugin.name} put ${ins.key}#${token}` };
-        b.C.push({ token, value: seal(ins.value, cell) });
-        f.acc.unshift({ kind: "put", key: ins.key, pid: b.pid, token, cell });
+        b.C.push({ token, value: seal(sc ? { port: ins.key, value: ins.value } : ins.value, cell) });
+        f.acc.unshift({ kind: "put", key, pid: b.pid, token, cell });
         f.last = undefined;
         return `put ${ins.key}#${token}`;
       }
@@ -270,7 +282,7 @@ class Manager {
         return `spawn ${ins.plugin.name}#${m}`;
       }
       case "on": {
-        f.acc.unshift({ kind: "on", event: ins.event, handler: ins.handler });
+        f.acc.unshift({ kind: "on", event: ins.event, handler: ins.handler, scope: ins.scope });
         f.last = undefined;
         return `on ${ins.event}`;
       }

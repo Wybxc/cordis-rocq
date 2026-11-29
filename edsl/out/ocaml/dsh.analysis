@@ -1,6 +1,8 @@
 edsl-dsh-demo: paths=1 maxlen=3 read=() read?=() put=(tools webServer) provide=() spawn=() OK
+edsl-dsh-gate: paths=1 maxlen=1 read=() read?=() put=(restrict) provide=() spawn=() OK
 edsl-whale-core: paths=1 maxlen=36 read=(connection credentials) read?=(deepseekAccount sessionTitle) put=(events webServer) provide=() spawn=() OK
 edsl-whale: paths=1 maxlen=4 read=() read?=() put=(events) provide=() spawn=(edsl-whale-core) OK
 rank edsl-dsh-demo = 1
+rank edsl-dsh-gate = 1
 rank edsl-whale = 0
 rank edsl-whale-core = 1

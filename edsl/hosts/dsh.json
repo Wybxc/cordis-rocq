@@ -1,26 +1,40 @@
 {
-  "webServer": {
-    "service": "webServer",
-    "put": [
-      { "required": ["path", "handler"], "optional": ["kind"] },
-      { "required": ["upgrade", "handler"], "optional": [] },
-      { "required": ["tapIndex"], "optional": [] }
-    ]
+  "ports": {
+    "webServer": {
+      "service": "webServer",
+      "put": [
+        { "required": ["path", "handler"], "optional": ["kind"] },
+        { "required": ["upgrade", "handler"], "optional": [] },
+        { "required": ["tapIndex"], "optional": [] }
+      ]
+    },
+    "tools": {
+      "service": "tools",
+      "put": [
+        { "required": ["name", "description", "parameters", "output", "execute"], "optional": ["when"] }
+      ]
+    },
+    "events": {
+      "service": null,
+      "put": [
+        { "required": ["event", "handler"], "optional": [] }
+      ]
+    },
+    "credentials": { "service": "credentials", "read": true },
+    "connection": { "service": "connection", "read": true },
+    "deepseekAccount": { "service": "deepseekAccount", "read": true },
+    "sessionTitle": { "service": "sessionTitle", "read": true }
   },
-  "tools": {
-    "service": "tools",
-    "put": [
-      { "required": ["name", "description", "parameters", "output", "execute"], "optional": ["when"] }
-    ]
-  },
-  "events": {
-    "service": null,
-    "put": [
-      { "required": ["event", "handler"], "optional": [] }
-    ]
-  },
-  "credentials": { "service": "credentials", "read": true },
-  "connection": { "service": "connection", "read": true },
-  "deepseekAccount": { "service": "deepseekAccount", "read": true },
-  "sessionTitle": { "service": "sessionTitle", "read": true }
+  "scopes": {
+    "agent": {
+      "ports": {
+        "restrict": {
+          "put": [
+            { "required": ["deny"], "optional": ["allow"] },
+            { "required": ["allow"], "optional": [] }
+          ]
+        }
+      }
+    }
+  }
 }

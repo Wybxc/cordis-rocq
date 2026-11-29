@@ -20,10 +20,13 @@
 //              Cordis 按 inject 重载依赖者,与读一个 EDSL 提供者的 F 相同;可选的(deepseekAccount、
 //              sessionTitle 在老宿主上没有)写进 optional,出现或消失时重载。
 //
-// tools.restrict 只能在 agent 的作用域里用(要 agent.ctx),属于交集生命期(EXTENSIONS.md 第 3 节),
-// 还没有端口。
+// 作用域 agent(交集生命期,EXTENSIONS.md 第 3 节;docs/EDSL.md 10.9):
+//   作用域实例是 agent/created 载荷里的 agent 对象,它的上下文是 agent.ctx。agent/disposed(载荷的 agent
+//   是同一个对象)即结束。
+//   restrict   put({ deny, allow? } 或 { allow }) → agent.ctx 上的 tools.restrict(filter),限制 agent 能看到的
+//              全局工具;返回的 disposer 收进反应子 fiber 的撤销栈。空的过滤器、未登记的工具名都会抛错。
 
-const { definePort } = require("./cordis.js");
+const { definePort, defineScope } = require("./cordis.js");
 const table = require("../hosts/dsh.json");
 
 const puts = {
@@ -41,7 +44,7 @@ const puts = {
   },
 };
 
-for (const [key, meta] of Object.entries(table)) {
+for (const [key, meta] of Object.entries(table.ports)) {
   if (meta.put && !puts[key]) throw new Error(`dsh.js: port ${key} has put shapes but no register API`);
   definePort("dsh", key, {
     service: meta.service,
@@ -51,6 +54,28 @@ for (const [key, meta] of Object.entries(table)) {
   });
 }
 for (const key of Object.keys(puts))
-  if (!table[key]?.put) throw new Error(`dsh.js: ${key} is not a put port in hosts/dsh.json`);
+  if (!table.ports[key]?.put) throw new Error(`dsh.js: ${key} is not a put port in hosts/dsh.json`);
+
+const scopedTools = (agentCtx) => agentCtx?.get?.("tools") ?? agentCtx?.tools;
+const scopePuts = {
+  agent: {
+    restrict(agentCtx, value) { return scopedTools(agentCtx).restrict(value); },
+  },
+};
+const scopeLife = {
+  agent: {
+    ctxOf: (agent) => agent?.ctx,
+    alive: (agent) => agent?.ctx !== undefined && agent.ctx.fiber?.uid !== null,
+    watch: (ctx, agent, end) => ctx.on("agent/disposed", (p) => { if (p?.agent === agent) end(); }),
+  },
+};
+for (const [name, meta] of Object.entries(table.scopes)) {
+  const ports = {};
+  for (const [key, pm] of Object.entries(meta.ports)) {
+    if (!scopePuts[name]?.[key]) throw new Error(`dsh.js: scope port ${name}.${key} has no register API`);
+    ports[key] = { service: null, shapes: pm.put, put: scopePuts[name][key] };
+  }
+  defineScope("dsh", name, { ...scopeLife[name], ports });
+}
 
 module.exports = {};
