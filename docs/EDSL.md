@@ -272,7 +272,7 @@ EDSL 生成的插件经适配层在真实 Cordis 上运行。
 | 2 | Racket 实现:`#lang cordis`、`define-plugin`、四个解释(JS 生成、演算执行、静态分析、初始 AST) | 三个解释完成,另有 OCaml 版;演算执行的解释没有做 |
 | 3 | 写垫片 `rt`(手写版) | 完成;已补上 restart、失败按视图记录、释放失败的记录,与 keys/、贡献键的不一致见第 12 节 |
 | 4 | 演算扩展可选依赖,重做合流证明(Rocq) | 完成(EXTENSIONS.md E1a–E1e) |
-| 5 | 第一批改写:dsh-windows-mcp、dsh-whale-widget。它们主要是路由加工具,而它们的 bug 正是 (d) 类泄漏,最能检验 `resource` 与语言的实际可用性 | 未开始;需要先有 Cordis 适配层 |
+| 5 | 第一批改写:dsh-windows-mcp、dsh-whale-widget。它们主要是路由加工具,而它们的 bug 正是 (d) 类泄漏,最能检验 `resource` 与语言的实际可用性 | 未开始;Cordis 适配层已有(10.5),还缺 dsh 宿主服务(tools、webServer)的端口 |
 | 6 | 差分测试 | 演算对 Cordis 已有(`difftest/`);`rt.js` 对抽取的 `step` 已做(`difftest/rt/`);EDSL 插件在 Cordis 上未做(第 8 节) |
 | 7 | 评估 Rocq → OCaml → JS 的运行时抽取 | 未尝试;`difftest/Extract.v` 已能把 `step` 抽到 OCaml,js_of_ocaml 已装好 |
 
@@ -325,7 +325,7 @@ dune 在 `/mnt/d` 上建不了 socket,构建目录要放在 Linux 文件系统�
 
 ### 10.4 没有做的
 
-- 垫片不在真实的 Cordis 上运行,`rt` 是一个独立的演算实现。Cordis 适配层还没有写。
+- 垫片不在真实的 Cordis 上运行,`rt` 是一个独立的演算实现。(2026-11-29 已有 Cordis 适配层,见 10.5。)
 - 没有和演算做差分测试,测试直接检查 `rt` 上的性质。(2026-11-29 已补上:对照物是 `difftest/` 抽取的 `step`,
   而不是 proto 的解释器,见第 8 节。)
 - 带谓词的贡献没有进语言,示例中的条件生效靠的是 view 解释贡献中的数据(`when` 字段)。
@@ -334,6 +334,49 @@ dune 在 `/mnt/d` 上建不了 socket,构建目录要放在 Linux 文件系统�
 - Rocq → OCaml → JS 的运行时抽取没有尝试(js_of_ocaml 已装好)。
 
 以上截至 2026-11-22 原型提交时;之后原型没有改动,演算一侧的进展对它的要求见第 12 节。
+
+### 10.5 Cordis 适配层(2026-11-29)
+
+`runtime/cordis.js` 把生成的插件变成真实 Cordis 的插件:`toCordis(plugin)` 返回 `{ name, inject, apply }`,
+只用 `apply` 收到的 `ctx`,不引用 Cordis 本身。第 2 节表中的四处差别这样处理:
+
+| Cordis | 适配层 |
+|---|---|
+| `Promise.all` 并发执行 fiber 上的 disposer(差异 e) | `apply` 交出的第一项是唯一的 fiber 级 disposer,它按逆序逐项 `await` 适配层自己的撤销栈。`ctx.provide`、`ctx.plugin`、`ctx.on` 的 disposer 一登记就从 fiber 上摘下,放进撤销栈。这是唯一碰 Cordis 内部(`fiber._disposables`)的地方 |
+| 启动函数中可以任意 `await` | `apply` 返回 async 生成器,一条指令一次迭代;Cordis 在两次迭代之间检查 epoch,变了就放弃加载 |
+| 按回调身份注销 | 贡献是条目对象,撤销时按身份删掉这一项,值经 `seal` 包装、撤销即作废 |
+| `ctx.get` 可读任意服务 | 读写只按声明的 inject/optional/provide 解析;服务名是 `edsl_<键>` |
+
+守卫不用另做:Cordis 卸载提供者之前本来就先等全部依赖者卸载(`fiber.ts` 的 `_unload`)。
+
+**可选依赖。** Cordis 没有可选依赖。有可选依赖的插件变成外壳 fiber:只 inject 必需依赖,监视可选依赖的
+提供者是否 Active,按在场集 S spawn 内层 fiber(inject 必需依赖 ∪ S),S 变了就卸载内层、按新的 S 重新
+spawn。语义就是 Ext/Optional.v 的"在场集变化时一律重载",区别在于重载的是内层,外壳的状态只反映必需依赖。
+
+**测试**(`test/cordis.mjs`,`check.sh` 的最后一步)。在 dsh 自带的 Cordis 上跑 `test/run.js` 的各项:
+静态组装、50 个随机安装顺序(安装之间随机让出事件循环)终态相同、卸载 pet 等于没装过、可选依赖出现和消失时
+重载、反应随父 fiber 撤销、撤走提供者时级联卸载、卸载后闭包作废、释放失败记为泄漏、程序失败时已登记的
+效应撤销;外加一项 Cordis 本身不保证的:父 fiber 等子 fiber 移除之后,才撤销 spawn 之前的效应。12 项全部通过。
+最后这一项做过变异检查:把子 fiber 的 disposer 留在 Cordis 的 fiber 上(即用 Cordis 自己的并发卸载),
+子 fiber 释放资源时父 fiber 更早的贡献已经被撤掉,测试失败,即差异 e 在生成的插件上复现。
+
+写的时候遇到的两处:
+
+1. **`apply` 必须是箭头函数。** 普通 `function` 会被 Cordis 当成类,用 `new` 调用,返回的生成器被当作实例,
+   插件体一次也不运行,fiber 却照样 ACTIVE。difftest 的注释里记过同一件事。
+2. **外壳的换代任务要由外壳的 disposer 收尾。** 换内层是一串异步动作;最初内层的 disposer 留在外壳 fiber 上,
+   外壳卸载时排队的任务还可能再 spawn 一个内层,它的 disposer 登记在外壳已经清空的列表之后,永远不会执行,
+   每次装卸泄漏一个资源。现在外壳的 disposer 先停队列,再卸载当前内层,内层的 disposer 只由它负责。
+
+**还没有做的。**
+
+- 只在 Node 里直接加载 Cordis 源码运行,没有进 dsh 宿主。
+- 服务只有 EDSL 自己提供的贡献绑定。要改写 dsh 插件(第 9 节第 5 步),还要给 dsh 已有的服务(`tools`、
+  `webServer` 等)写端口:把 `put` 落到它们的登记 API 上,把登记返回的 disposer 收进撤销栈。
+- 适配层没有进逐步对拍。`difftest/` 已能把真实 Cordis 的事件序列在演算上重放,把生成的插件经适配层接进去,
+  就能检查"适配层 + Cordis"这一整段,而不只是上面这些性质。
+- 失败按视图记录(`ViewFail.v`)、restart 在适配层上沿用 Cordis 的行为:失败的 fiber 停在 FAILED,
+  依赖换了提供者也不重试(errors/DESIGN.md 第 2 节记的 Cordis 现状)。
 
 ## 11. 待定问题
 

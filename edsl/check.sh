@@ -30,3 +30,7 @@ done
 echo "### 生命周期测试"
 node test/run.js out/racket/examples.js
 node test/run.js out/ocaml/examples.js
+
+echo "### 真实的 Cordis (经 runtime/cordis.js)"
+[ -d ../checker/.vendor ] || sh ../checker/setup.sh
+( cd .. && node --no-warnings --import ./checker/register.mjs edsl/test/cordis.mjs edsl/out/racket/examples.js )

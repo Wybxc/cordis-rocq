@@ -356,4 +356,4 @@ class Manager {
   }
 }
 
-module.exports = { I, payload, Manager, freeze };
+module.exports = { I, payload, Manager, freeze, seal };
