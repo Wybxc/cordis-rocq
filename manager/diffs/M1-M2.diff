@@ -1,4 +1,4 @@
---- M1.rkt	2026-11-25 22:36:10.536830200 +0800
+--- M1.rkt	2026-11-29 10:52:10.375071800 +0800
 +++ M2.rkt	2026-11-25 22:35:58.765957300 +0800
 @@ -1,16 +1,14 @@
  #lang racket
@@ -223,7 +223,7 @@
  ;;; 服务操作的例子
  
  ;注册表: 状态是 名字 -> 值 的hash; 名字已被占用时拒绝
-@@ -118,50 +212,30 @@
+@@ -118,52 +212,30 @@
     (hash-set state tok (cons event handler))
     (λ (state) (hash-remove state tok))
     tok))
@@ -241,10 +241,12 @@
 -;对照: 写槽, 逆恢复写之前的值. 每个逆都撤得掉自己刚做的那次写,
 -;但两个实例写同一个槽时, 逆互相干扰 (不满足撤销独立性)
 -(define ((set-slot name value) tok state)
+-  ;原值可能就是 #f, 所以单独记下键在不在
+-  (define had? (hash-has-key? state name))
 -  (define old (hash-ref state name #f))
 -  (op-result
 -   (hash-set state name value)
--   (λ (state) (if old (hash-set state name old) (hash-remove state name)))
+-   (λ (state) (if had? (hash-set state name old) (hash-remove state name)))
 -   'ok))
  
  ;;; 编排操作 (外部输入); 前提不满足时报错
@@ -287,7 +289,7 @@
    (set-instance-phase! i 'unloading)
    (trace id (format "实例 ~a (插件 ~a) 开始卸载, 原因: 被要求移除" id (instance-name i)))
    (unload! m id i trace)
-@@ -170,7 +244,8 @@
+@@ -172,7 +244,8 @@
  
  ;事件 event 发生时依次调用的处理器
  (define (handlers-for m event)
@@ -297,7 +299,7 @@
    (for/list ([tok (sort (hash-keys state) <)]
               #:when (equal? (car (hash-ref state tok)) event))
      (cdr (hash-ref state tok))))
-@@ -183,37 +258,53 @@
+@@ -185,37 +258,53 @@
    (for ([id (sort (hash-keys (manager-instances m)) <)])
      (define i (instance-ref m id))
      (printf " ~a#~a=~a~a" (instance-name i) id (instance-phase i)
@@ -360,7 +362,7 @@
  
  (module+ main
    (define m (make-manager))
-@@ -221,96 +312,111 @@
+@@ -223,101 +312,111 @@
      (printf "\n== ~a\n" title)
      (thunk)
      (show m))
@@ -452,13 +454,7 @@
 +  (dispose! m core-id)
 +  (check-false (tools-of m))
 +  (check-equal? (hash-count (manager-instances m)) 0)
- 
--  ;; 按 LIFO 撤销
--  (let ([m (make-manager)] [log '()])
--    (define id (install! m shell))
--    (dispose! m id #:trace (λ (id message) (set! log (cons message log))))
--    (check-equal? (filter (λ (s) (string-prefix? s "撤销")) (reverse log))
--                  '("撤销 tools 上的一次操作 (令牌 2)" "撤销 tools 上的一次操作 (令牌 1)")))
++
 +  ;; 义务: 依赖不成环. 依赖自己提供的服务 (长度为 1 的环) 的插件永远等待, 运行时不检查 (同 Cordis);
 +  ;; 别的插件也来不了: 提供同一个服务会冲突
 +  (let ([m (make-manager)])
@@ -466,7 +462,13 @@
 +    (check-eq? (instance-phase (instance-ref m s)) 'inactive)
 +    (check-false (instance-failure (instance-ref m s)))
 +    (check-exn #rx"相同的服务" (λ () (install! m core))))
-+
+ 
+-  ;; 按 LIFO 撤销
+-  (let ([m (make-manager)] [log '()])
+-    (define id (install! m shell))
+-    (dispose! m id #:trace (λ (id message) (set! log (cons message log))))
+-    (check-equal? (filter (λ (s) (string-prefix? s "撤销")) (reverse log))
+-                  '("撤销 tools 上的一次操作 (令牌 2)" "撤销 tools 上的一次操作 (令牌 1)")))
 +  ;; 等待中的实例可以直接移除
 +  (let ([m (make-manager)])
 +    (define s (install! m shell))
@@ -526,6 +528,11 @@
 -    (dispose! m b)
 -    ;; 两个都卸了, 留下的是 a 写的值
 -    (check-equal? (hash-ref (state-ref m 'tools) "slot" #f) 1))
+-  ;; 单个实例时 set-slot 能精确恢复, 原值是 #f 也一样 (键在, 值为 #f, 不同于键不在)
+-  (let ([m (make-manager)])
+-    (hash-set! (manager-states m) 'tools (hash "slot" #f))
+-    (dispose! m (install! m (plugin "a" (prog ('tools (set-slot "slot" 1)) (Done)))))
+-    (check-equal? (state-ref m 'tools) (hash "slot" #f)))
 -
 -  ;; 没有的共享状态
 -  (define nowhere (install! m (plugin "nowhere" (prog ('db (register "x" 1)) (Done)))))

@@ -1,5 +1,5 @@
 --- M0.rkt	2026-11-25 22:35:58.730829800 +0800
-+++ M1.rkt	2026-11-25 22:36:10.536830200 +0800
++++ M1.rkt	2026-11-29 10:52:10.375071800 +0800
 @@ -1,13 +1,22 @@
  #lang racket
 -;渐进的插件管理器, 第0层: 注册.
@@ -64,7 +64,7 @@
  (define (fresh-id! m)
    (define id (manager-next-id m))
    (set-manager-next-id! m (add1 id))
-@@ -60,44 +76,104 @@
+@@ -60,44 +76,106 @@
       (cond
         [(not state) (values #f (fail! (format "没有共享状态 ~a" key) i))]
         [else
@@ -130,11 +130,13 @@
 +;对照: 写槽, 逆恢复写之前的值. 每个逆都撤得掉自己刚做的那次写,
 +;但两个实例写同一个槽时, 逆互相干扰 (不满足撤销独立性)
 +(define ((set-slot name value) tok state)
++  ;原值可能就是 #f, 所以单独记下键在不在
++  (define had? (hash-has-key? state name))
 +  (define old (hash-ref state name #f))
    (op-result
 -   (append state (list (cons event handler)))
 +   (hash-set state name value)
-+   (λ (state) (if old (hash-set state name old) (hash-remove state name)))
++   (λ (state) (if had? (hash-set state name old) (hash-remove state name)))
     'ok))
  
 -;;; 编排操作 (外部输入)
@@ -181,7 +183,7 @@
  
  (define (print-step id message)
    (printf "  [~a] ~a\n" id message))
-@@ -106,12 +182,12 @@
+@@ -106,12 +184,12 @@
    (printf "  -- 实例:")
    (for ([id (sort (hash-keys (manager-instances m)) <)])
      (define i (instance-ref m id))
@@ -198,7 +200,7 @@
    (newline))
  
  ;;; 示例插件
-@@ -125,7 +201,7 @@
+@@ -125,7 +203,7 @@
    (plugin "git"
            (prog ('tools (register "git" "版本控制"))
                  (Done))))
@@ -207,7 +209,7 @@
  (define bad
    (plugin "bad"
            (prog ('tools (register "grep" "搜索"))
-@@ -145,46 +221,96 @@
+@@ -145,46 +223,101 @@
      (printf "\n== ~a\n" title)
      (thunk)
      (show m))
@@ -313,6 +315,11 @@
 +    (dispose! m b)
 +    ;; 两个都卸了, 留下的是 a 写的值
 +    (check-equal? (hash-ref (state-ref m 'tools) "slot" #f) 1))
++  ;; 单个实例时 set-slot 能精确恢复, 原值是 #f 也一样 (键在, 值为 #f, 不同于键不在)
++  (let ([m (make-manager)])
++    (hash-set! (manager-states m) 'tools (hash "slot" #f))
++    (dispose! m (install! m (plugin "a" (prog ('tools (set-slot "slot" 1)) (Done)))))
++    (check-equal? (state-ref m 'tools) (hash "slot" #f)))
  
    ;; 没有的共享状态
    (define nowhere (install! m (plugin "nowhere" (prog ('db (register "x" 1)) (Done)))))
