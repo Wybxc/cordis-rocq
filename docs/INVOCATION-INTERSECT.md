@@ -23,64 +23,86 @@ start from Core's actual initial state and use Intersect's existing run function
   disposed through the ordinary child-retirement step. This serves the
   intersection-effect semantics, where ending the parent withdraws the effect.
 
-## Restricted invocation profile
+## Admission and settlement
 
 [InvocationIntersect.v](../theories/Ext/InvocationIntersect.v) identifies the
 callback owner with the reaction parent. Admission checks that the owner is
-Active with its current dependency target, runs the actual reaction and begin as
-one step, and restricts the child's captured view to that owner's bindings.
+Active with its current dependency target, runs the actual reaction and begin
+as one step, and restricts the child's captured view to that owner's bindings.
+Before publishing the new child, it checks that both the owner and each exact
+captured provider are open. The check also rejects a provider that has received
+a disposal request and remains visible to native Core until it leaves Active.
+An accepted admission records the owner and child fiber identifiers.
 
-The profile records the resulting owner and scope identifiers. A pending scope
-keeps its captured view when a provider closes. The profile stops the parent
-from forcing child retirement and stops cleanup of the parent while the recorded
-child is present. A Confirm input projects to Core ODispose of a pending
-scope. The scope finishes its ordinary Core cleanup, and its removal lifts the
-parent's hold. The example checks both the refusal before confirmation and
-the continued parent hold between confirmation and removal.
+The invocation profile distinguishes two terminal inputs.
+
+- `Confirm child` reports host completion of the admitted child.
+- `Expire child` permits forced retirement when the owner or one of the exact
+  captured providers is disposed or Unloading. A provider restart can put it
+  in Unloading while its disposed bit remains unset. A healthy child is
+  ineligible for expiry. The model uses a retirement condition, with no clock.
+
+Both inputs project to the same native `Core (ODispose child)` transition.
+They record separate outcomes in `confirmed` and `expired`. A second terminal
+input for the same child is refused. Disposal begins ordinary Core cleanup.
+The owner remains held until the child fiber has physically been removed.
 
 The profile uses Core fiber identifiers and captured provision identifiers.
-There is no separate Core episode identifier for an owner without a provision.
-The owner cannot finish unloading while an admitted child remains present.
-Connecting these holds to asynchronous host completion across repeated loads
-will also need an explicit episode identity, as in the asynchronous resource
-work.
+An owner without a provision has no separate Core episode identifier. Connecting
+the model to host completion across repeated loads still requires authentic
+registration selection and activation identity.
+
+## Checked properties
 
 Each accepted word expands to a run of the existing Intersect machine.
-atomic_admission_starts_fresh_child verifies that the admitted state includes
-the actual fresh reaction child with a Core Loading snapshot and the declared
-owner as parent. invocation_run_effect_exact uses Intersect's existing shadow
-semantics under its original service hypotheses. invocation_lifecycle_terminates
-uses IntersectLive's bounded and ranked lifecycle termination once external
-inputs stop.
+`atomic_admission_starts_fresh_child` identifies the actual fresh reaction child
+with its loading snapshot and parent. `admit_scope_checks_open_endpoints` records
+the open-endpoint check for that same fresh child. `invocation_run_effect_exact`
+uses Intersect's shadow semantics under its original service hypotheses.
 
-## Holds across accepted inputs
+[InvocationHolds.v](../theories/Ext/InvocationHolds.v) proves physical holds
+before settlement and across cleanup.
 
-[InvocationHolds.v](../theories/Ext/InvocationHolds.v) ties the admission record
-and the lifetime guard to the actual Core fiber.
-
-- `recorded_admission_opens_physical_pin` associates the recorded pair with the
+- `recorded_admission_opens_physical_pin` connects the recorded pair to the
   fresh installed child and its captured view at admission.
-- `unconfirmed_step_preserves_pin` preserves that child's parent, installed
-  status, unset disposal flag, and exact view across accepted inputs other than
-  `Confirm` for that child. This includes successful and failing native
-  `LStep` operations, admission of other children, and confirmation of other
-  children. The step uses Core well-formedness and actual spawn ownership.
-- `unconfirmed_prefix_preserves_pin` derives those invariants from a reachable
-  Intersect state and the existing bounded-body hypothesis. For every accepted
-  finite continuation before confirmation, `unconfirmed_prefix_keeps_exact_provider`
-  proves that each captured key still has the same provision identifier and an
-  installed provider, using Core's `provider_outlives` theorem.
-- `owner_cleanup_requires_physical_absence` checks an accepted ordinary owner
-  retirement step against actual fiber absence for every recorded child. The
-  check still applies after confirmation while the child is being removed.
+- `unsettled_step_preserves_pin` preserves the child's parent, installed
+  status, unset disposal flag, and exact view across accepted inputs other
+  than that child's confirmation or expiry. This includes successful and
+  failing native `LStep` operations and settlement of other children.
+- `unsettled_prefix_keeps_exact_provider` preserves the same provision
+  identifier and an installed provider for each captured key across such a
+  prefix, using Core's `provider_outlives` theorem and the bounded-body
+  hypothesis.
+- `owner_cleanup_requires_physical_absence` requires the fiber of every
+  recorded child to be absent before ordinary cleanup of its owner.
 
-These are safety statements about the modeled fibers and provision bindings.
+[InvocationOutcomes.v](../theories/Ext/InvocationOutcomes.v) proves that outcomes
+are persistent, distinct, and name actual admitted children. Under the same
+bounded-body hypothesis, `unloaded_admitted_scope_has_exactly_one_outcome`
+shows that an admitted child absent from reachable Core state has exactly one
+entry across both outcome ledgers.
 
-Confirmations are external input in this draft. A stopped host may leave an
-invocation pending, so accessibility of lifecycle steps alone gives no drain
-progress. The example's lookup explains why general dispatch needs authenticated
-ownership beyond the current same-parent profile. Further work must connect
-admissions to actual registration selection, connect confirmation to host
-settlement, and account for gracefully draining or cooperatively cancelling
-already admitted calls. Self-provision authority, asynchronous acquisition,
-nested call policy, and a relative progress theorem remain open.
+[InvocationScheduler.v](../theories/Ext/InvocationScheduler.v) uses the finite
+number of unsettled admissions and IntersectLive's ranked termination theorem.
+Once admission, confirmation, and other external inputs stop, ordinary
+lifecycle steps together with guarded expiry are well-founded under the
+existing bounded and ranked hypotheses. A state with no enabled step in this
+relation has no unsettled child holding a closing owner or captured provider.
+Healthy pending calls can remain while their endpoints stay open.
+
+## Host boundary
+
+The physical guarantees describe Core fibers and their provision bindings.
+Confirm is an external report. Expire records a modeled disposal request. An
+already-started native Loading iteration may still step before diversion and
+undo. A host implementing forced retirement needs to enforce revocation or
+fence further access before freeing its resources. A host that cannot enforce
+that boundary needs graceful draining. The model specifies neither host
+completion nor interruption of arbitrary running business code.
+
+The examples use actual native transitions to exercise both settlement causes,
+including admission refusal on a disposed but still visible provider and
+continued owner holds until physical removal. General dispatch requires
+authenticated selection of the registration owner, which the current
+same-parent profile leaves open. Self-provision authority, asynchronous
+resource acquisition, and nested call policy are also open.

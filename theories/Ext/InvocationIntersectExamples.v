@@ -124,6 +124,7 @@ Definition invrun := invocation_run Nat.eq_dec R table.
 Definition icore (label : @Label Comp) := @Core Comp unit label.
 Definition invoke (owner : nat) := @Admit Comp unit owner 0 tt.
 Definition confirm (scope : nat) := @Confirm Comp unit scope.
+Definition expire (scope : nat) := @Expire Comp unit scope.
 Definition invappend (before : option (@InvocationState nat R Comp)) ls :=
   match before with Some s => invrun s ls | None => None end.
 Definition project (before : option (@InvocationState nat R Comp)) :=
@@ -140,6 +141,22 @@ Example atomic_admission_rejects_closed_provider :
   invappend directory_open [icore (ORestart 0); invoke 1] = None.
 Proof. vm_compute. reflexivity. Qed.
 
+Definition provider_disposing_before_admission :=
+  invappend directory_open [icore (ODispose 0)].
+
+(** Native visibility is still open until the provider leaves Active. Checking
+    the actual captured provision closes the intervening admission window. *)
+Example pending_provider_disposal_closes_admission_before_native_leave :
+  live (project provider_disposing_before_admission) 0 = true /\
+  match provider_disposing_before_admission with
+  | Some before =>
+      option_map (disposed R) (fibers R (underlying R before) 0) = Some true /\
+      atomic_react_begin Nat.eq_dec R table (underlying R before) 1 0 tt <> None /\
+      invappend provider_disposing_before_admission [invoke 1] = None
+  | None => False
+  end.
+Proof. vm_compute. repeat split; discriminate || reflexivity. Qed.
+
 Example atomic_admission_rejects_uncaptured_dependency :
   invrun (@initial nat R Comp)
     (map icore [OInsert Store; OInsert EventOwner;
@@ -152,7 +169,7 @@ Definition closing_during_work :=
 (** The provider is hidden and the owner's core view is stale. The scope
     can retain its captured binding while its target is absent, rather
     than having the scheduler force it to drop all authority. *)
-Example guarded_work_retains_its_view_until_confirmation :
+Example guarded_work_retains_its_view_before_settlement :
   live (project closing_during_work) 6 = true /\
   fiber_view (project closing_during_work) 6 = Some [(key, 3)] /\
   invappend closing_during_work [icore (LLeave 6)] = None /\
@@ -183,6 +200,61 @@ Example child_removal_releases_owner_and_undoes_registration :
   end.
 Proof. vm_compute. repeat split; reflexivity. Qed.
 
+Example healthy_pending_work_cannot_expire :
+  invappend admitted_work [expire 6] = None /\
+  invappend admitted_work [confirm 6] <> None.
+Proof. vm_compute. split; discriminate || reflexivity. Qed.
+
+Definition provider_restarting :=
+  invappend admitted_work [icore (LStep 6); icore (ORestart 0)].
+Definition owner_disposing :=
+  invappend admitted_work [icore (LStep 6); icore (ODispose 1)].
+
+(** Closing either half of the lifetime intersection enables expiry.
+    The provider restart needs no disposal bit, and in the second path
+    only the owner is disposed. *)
+Example either_retiring_endpoint_allows_expiry :
+  live (project provider_restarting) 1 = true /\
+  match provider_restarting, owner_disposing with
+  | Some pr, Some od =>
+      option_map (disposed R) (fibers R (underlying R pr) 0) = Some false /\
+      live (project owner_disposing) 0 = true /\
+      option_map (disposed R) (fibers R (underlying R od) 1) = Some true /\
+      invappend provider_restarting [expire 6] <> None /\
+      invappend owner_disposing [expire 6] <> None
+  | _, _ => False
+  end.
+Proof. vm_compute. repeat split; discriminate || reflexivity. Qed.
+
+Definition expired_work := invappend closing_during_work [expire 6].
+
+Example terminal_causes_share_physical_disposal_and_are_exclusive :
+  project expired_work = project acknowledged /\
+  match expired_work, acknowledged with
+  | Some ex, Some ok =>
+      confirmed R ex = [] /\ expired R ex = [6] /\
+      confirmed R ok = [6] /\ expired R ok = [] /\
+      invappend expired_work [confirm 6] = None /\
+      invappend expired_work [expire 6] = None /\
+      invappend acknowledged [expire 6] = None
+  | _, _ => False
+  end.
+Proof. vm_compute. repeat split; reflexivity. Qed.
+
+Definition expired_drained := invappend expired_work
+  (map icore [LLeave 6; LUnloaded 6; LRemove 6;
+              LUndo 1; LUndo 1; LUnloaded 1; LRemove 1]).
+
+Example expiry_still_waits_for_physical_child_removal :
+  invappend expired_work [icore (LUndo 1)] = None /\
+  match expired_drained with
+  | Some s =>
+      fibers R (underlying R s) 6 = None /\ fibers R (underlying R s) 1 = None /\
+      expired R s = [6] /\ registered (project expired_drained) = Some None
+  | None => False
+  end.
+Proof. vm_compute. repeat split; reflexivity. Qed.
+
 Print Assumptions delayed_begin_sees_replacement_generation.
 Print Assumptions accepted_reaction_from_stale_active_owner.
 Print Assumptions separate_unprovided_registrar_undoes_while_call_still_active.
@@ -190,9 +262,15 @@ Print Assumptions owning_parent_preserves_earlier_effects_until_removal.
 Print Assumptions retiring_parent_can_request_disposal_of_active_work.
 Print Assumptions atomic_admission_captures_now.
 Print Assumptions atomic_admission_rejects_closed_provider.
+Print Assumptions pending_provider_disposal_closes_admission_before_native_leave.
 Print Assumptions atomic_admission_rejects_uncaptured_dependency.
-Print Assumptions guarded_work_retains_its_view_until_confirmation.
+Print Assumptions guarded_work_retains_its_view_before_settlement.
 Print Assumptions confirmation_closes_admission_and_owner_still_holds.
 Print Assumptions child_removal_releases_owner_and_undoes_registration.
+
+Print Assumptions healthy_pending_work_cannot_expire.
+Print Assumptions either_retiring_endpoint_allows_expiry.
+Print Assumptions terminal_causes_share_physical_disposal_and_are_exclusive.
+Print Assumptions expiry_still_waits_for_physical_child_removal.
 
 End InvocationExamples.

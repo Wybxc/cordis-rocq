@@ -229,19 +229,19 @@ Section Holds.
     injection H as <-. now apply pinned_at_set_fiber.
   Qed.
 
-  Theorem unconfirmed_step_preserves_pin s after owner child view l :
+  Theorem unsettled_step_preserves_pin s after owner child view l :
     WF keq S Table (underlying S s) -> SpawnOwn S (underlying S s) ->
     In (owner, child) (admitted S s) -> pinned (underlying S s) owner child view ->
-    l <> Confirm child -> Step s l = Some after ->
+    l <> Confirm child -> l <> Expire child -> Step s l = Some after ->
     pinned (underlying S after) owner child view.
   Proof.
-    intros W Own Hin P Hno H.
-    destruct l as [l|actor slot event|scope].
+    intros W Own Hin P Hconfirm Hexpire H.
+    destruct l as [l|actor slot event|scope|scope].
     - exact (ordinary_step_preserves_pin s after owner child view l W Own Hin P H).
     - cbn [invocation_step] in H.
-      destruct (atomic_react_begin keq S program (underlying S s) actor slot event)
-        as [begun|] eqn:Hatomic; cbn in H; [|discriminate].
-      injection H as <-. cbn [underlying].
+      destruct (admit_scope_checks_open_endpoints keq S program _ _ _ _ _ H)
+        as (begun & Hatomic & _ & ->).
+      cbn [underlying].
       destruct (atomic_admission_projects_and_inherits keq S program
                   (underlying S s) actor slot event begun Hatomic) as [Hword _].
       cbn [irun] in Hword.
@@ -253,11 +253,14 @@ Section Holds.
       eapply begin_preserves_other_pin; [| eapply reaction_preserves_pin; eauto |exact Hbegin].
       destruct P as (f & Hf & _).
       pose proof (wf_names keq S Table (underlying S s) W _ _ Hf). lia.
+    - eapply (dispose_preserves_other_pin (underlying S s) (underlying S after) scope owner child view);
+        [congruence|exact P|].
+      exact (settle_scope_projects keq S program s scope HostConfirmed after H).
     - cbn [invocation_step] in H.
-      destruct (pending_scope S s scope); [|discriminate].
+      destruct (blocks_retirement S s scope); [|discriminate].
       eapply (dispose_preserves_other_pin (underlying S s) (underlying S after) scope owner child view);
         [congruence|exact P|].
-      exact (core_transition_projects keq S program s (ODispose scope) after H).
+      exact (settle_scope_projects keq S program s scope ForcedExpired after H).
   Qed.
 
   (** A recorded child is checked against its actual fiber, even after the
@@ -281,18 +284,28 @@ Section Holds.
       [intros [= <-]; reflexivity|discriminate].
   Qed.
 
+  Lemma settle_scope_keeps_ledger s after child outcome :
+    settle_scope keq S program s child outcome = Some after ->
+    admitted S after = admitted S s.
+  Proof.
+    unfold settle_scope. destruct (pending_scope S s child && negb (logged S s child)); [|discriminate].
+    destruct (core_transition keq S program s (ODispose child)) as [mid|] eqn:Hcore; cbn;
+      [intros [= <-]|discriminate].
+    destruct outcome; now apply core_transition_keeps_ledger in Hcore.
+  Qed.
+
   Lemma step_keeps_admission s after l owner child :
     Step s l = Some after -> In (owner, child) (admitted S s) ->
     In (owner, child) (admitted S after).
   Proof.
-    destruct l as [l|actor slot event|scope]; cbn [invocation_step]; intro H.
+    destruct l as [l|actor slot event|scope|scope]; cbn [invocation_step]; intro H.
     - destruct (core_allowed S s l); [|discriminate].
       now rewrite (core_transition_keeps_ledger s after l H).
-    - destruct (atomic_react_begin keq S program (underlying S s) actor slot event);
-        cbn in H; [|discriminate].
-      injection H as <-. cbn. now right.
-    - destruct (pending_scope S s scope); [|discriminate].
-      now rewrite (core_transition_keeps_ledger s after (ODispose scope) H).
+    - destruct (admit_scope_checks_open_endpoints keq S program _ _ _ _ _ H)
+        as (? & _ & _ & ->). cbn. now right.
+    - now rewrite (settle_scope_keeps_ledger s after scope HostConfirmed H).
+    - destruct (blocks_retirement S s scope); [|discriminate].
+      now rewrite (settle_scope_keeps_ledger s after scope ForcedExpired H).
   Qed.
 
   Lemma step_preserves_underlying_reachability s after l :
@@ -312,9 +325,9 @@ Section Holds.
     exists captured, pinned (underlying S after) owner child captured.
   Proof.
     intros W H. cbn [invocation_step] in H.
-    destruct (atomic_react_begin keq S program (underlying S s) owner slot event)
-      as [begun|] eqn:Ha; cbn in H; [|discriminate].
-    injection H as <-. cbn [admitted underlying]. split; [now left|].
+    destruct (admit_scope_checks_open_endpoints keq S program _ _ _ _ _ H)
+      as (begun & Ha & _ & ->).
+    cbn [admitted underlying]. split; [now left|].
     destruct (atomic_admission_starts_fresh_child keq S program
                 (underlying S s) owner slot event begun W Ha)
       as (_ & selected & captured & Hf).
@@ -327,13 +340,13 @@ Section Holds.
     Context (ceq : forall a b : C, {a = b} + {a <> b}) (budget : nat).
     Hypothesis bounded : forall c, Bounded S budget (ibody S (program c)).
 
-    Theorem unconfirmed_prefix_preserves_pin s ls after owner child view :
+    Theorem unsettled_prefix_preserves_pin s ls after owner child view :
       IReachable keq S program (underlying S s) ->
       In (owner, child) (admitted S s) -> pinned (underlying S s) owner child view ->
-      ~ In (Confirm child) ls -> run s ls = Some after ->
+      ~ In (Confirm child) ls -> ~ In (Expire child) ls -> run s ls = Some after ->
       In (owner, child) (admitted S after) /\ pinned (underlying S after) owner child view.
     Proof.
-      revert s. induction ls as [|l rest IH]; intros s Reach Hin P Hnone Hrun.
+      revert s. induction ls as [|l rest IH]; intros s Reach Hin P Hconfirm Hexpire Hrun.
       - cbn in Hrun. injection Hrun as <-. auto.
       - cbn [invocation_run] in Hrun.
         destruct (Step s l) as [mid|] eqn:Hstep; [|discriminate].
@@ -341,28 +354,30 @@ Section Holds.
         apply (IH mid).
         + exact (step_preserves_underlying_reachability s mid l Reach Hstep).
         + exact (step_keeps_admission s mid l owner child Hstep Hin).
-        + eapply unconfirmed_step_preserves_pin; try eassumption.
+        + eapply unsettled_step_preserves_pin; try eassumption.
           * exact (ii_wf keq S program budget (underlying S s) I).
           * exact (ii_so keq S program budget (underlying S s) I).
-          * intro E. apply Hnone. now left.
-        + intro Hconfirm. apply Hnone. now right.
+          * intro E. apply Hconfirm. now left.
+          * intro E. apply Hexpire. now left.
+        + intro Contains. apply Hconfirm. now right.
+        + intro Contains. apply Hexpire. now right.
         + exact Hrun.
     Qed.
 
     (** Reuse the Core provision/owner lifetime theorem on the exact
         retained view in the reached Intersect state. *)
-    Corollary unconfirmed_prefix_keeps_exact_provider s ls after owner child view k p :
+    Corollary unsettled_prefix_keeps_exact_provider s ls after owner child view k p :
       IReachable keq S program (underlying S s) ->
       In (owner, child) (admitted S s) -> pinned (underlying S s) owner child view ->
-      In (k, p) view -> ~ In (Confirm child) ls -> run s ls = Some after ->
+      In (k, p) view -> ~ In (Confirm child) ls -> ~ In (Expire child) ls -> run s ls = Some after ->
       exists binding provider,
         binds S (underlying S after) k = Some binding /\ pid S binding = p /\
         fibers S (underlying S after) (Calculus.owner S binding) = Some provider /\
         is_installed S (life S provider) = true.
     Proof.
-      intros [prefix Start] Hin P Hv Hnone Hrun.
-      destruct (unconfirmed_prefix_preserves_pin s ls after owner child view
-                  (ex_intro _ prefix Start) Hin P Hnone Hrun)
+      intros [prefix Start] Hin P Hv Hconfirm Hexpire Hrun.
+      destruct (unsettled_prefix_preserves_pin s ls after owner child view
+                  (ex_intro _ prefix Start) Hin P Hconfirm Hexpire Hrun)
         as (_ & f & Hf & _ & _ & _ & Hview).
       rewrite <- Hview in Hv.
       destruct (invocation_run_projects keq S program s ls after Hrun) as [suffix Hsuffix].
@@ -377,8 +392,8 @@ Section Holds.
 End Holds.
 
 Print Assumptions ordinary_step_preserves_pin.
-Print Assumptions unconfirmed_step_preserves_pin.
+Print Assumptions unsettled_step_preserves_pin.
 Print Assumptions owner_cleanup_requires_physical_absence.
 Print Assumptions recorded_admission_opens_physical_pin.
-Print Assumptions unconfirmed_prefix_preserves_pin.
-Print Assumptions unconfirmed_prefix_keeps_exact_provider.
+Print Assumptions unsettled_prefix_preserves_pin.
+Print Assumptions unsettled_prefix_keeps_exact_provider.

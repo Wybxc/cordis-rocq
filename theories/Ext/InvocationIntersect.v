@@ -141,10 +141,12 @@ Section Invocation.
 
   Record InvocationState := InvState {
     underlying : State;
-    admitted : list (nat * nat)
+    admitted : list (nat * nat);
+    confirmed : list nat;
+    expired : list nat
   }.
 
-  Definition initial := InvState (@init K S C) [].
+  Definition initial := InvState (@init K S C) [] [] [].
 
   Definition live_scope (s : InvocationState) owner : bool :=
     existsb (fun row =>
@@ -180,23 +182,73 @@ Section Invocation.
   Inductive InvocationLabel :=
   | Core (label : @Label C)
   | Admit (owner handler : nat) (event : E)
-  | Confirm (scope : nat).
+  | Confirm (scope : nat)
+  | Expire (scope : nat).
+
+  Inductive Outcome := HostConfirmed | ForcedExpired.
+
+  Definition outcome_ids (s : InvocationState) := confirmed s ++ expired s.
+  Definition logged (s : InvocationState) scope := existsb (Nat.eqb scope) (outcome_ids s).
+
+  Definition closing (γ : State) actor :=
+    match fibers S γ actor with
+    | None => false
+    | Some f => disposed S f ||
+        match life S f with Unloading _ _ _ _ => true | _ => false end
+    end.
+
+  Definition captured_provider_closing (γ : State) (entry : K * nat) :=
+    match binds S γ (fst entry) with
+    | None => false
+    | Some b => Nat.eqb (pid S b) (snd entry) && closing γ (Calculus.owner S b)
+    end.
+
+  (** Expiry is a retirement policy. A restart can hide a pinned provider
+      while its disposal flag is still false. *)
+  Definition captured_endpoint_closing (γ : State) child :=
+    match fibers S γ child with
+    | None => false
+    | Some f =>
+        (match parent S f with Some owner => closing γ owner | None => false end) ||
+        existsb (captured_provider_closing γ) (view_of S (life S f))
+    end.
+
+  Definition blocks_retirement (s : InvocationState) child :=
+    captured_endpoint_closing (underlying s) child.
+
+  Definition admit_scope s owner handler event : option InvocationState :=
+    let child := next S (underlying s) in
+    match atomic_react_begin (underlying s) owner handler event with
+    | Some begun =>
+        if captured_endpoint_closing begun child then None
+        else Some (InvState begun ((owner, child) :: admitted s) (confirmed s) (expired s))
+    | None => None
+    end.
 
   Definition core_transition s label : option InvocationState :=
-    option_map (fun after => InvState after (admitted s))
+    option_map (fun after => InvState after (admitted s) (confirmed s) (expired s))
       (IStep (underlying s) (ICore label)).
+
+  Definition record_outcome (s : InvocationState) scope outcome :=
+    match outcome with
+    | HostConfirmed => InvState (underlying s) (admitted s) (scope :: confirmed s) (expired s)
+    | ForcedExpired => InvState (underlying s) (admitted s) (confirmed s) (scope :: expired s)
+    end.
+
+  Definition settle_scope s scope outcome :=
+    if pending_scope s scope && negb (logged s scope) then
+      option_map (fun mid => record_outcome mid scope outcome) (core_transition s (ODispose scope))
+    else None.
 
   Definition invocation_step (s : InvocationState) (l : InvocationLabel)
       : option InvocationState :=
     match l with
     | Core label =>
         if core_allowed s label then core_transition s label else None
-    | Admit owner handler event =>
-        option_map
-          (fun after => InvState after ((owner, next S (underlying s)) :: admitted s))
-          (atomic_react_begin (underlying s) owner handler event)
-    | Confirm child =>
-        if pending_scope s child then core_transition s (ODispose child) else None
+    | Admit owner handler event => admit_scope s owner handler event
+    | Confirm child => settle_scope s child HostConfirmed
+    | Expire child =>
+        if blocks_retirement s child then settle_scope s child ForcedExpired else None
     end.
 
   Fixpoint invocation_run (s : InvocationState) (ls : list InvocationLabel)
@@ -210,12 +262,37 @@ Section Invocation.
         end
     end.
 
+  Lemma admit_scope_checks_open_endpoints s owner handler event after :
+    admit_scope s owner handler event = Some after ->
+    let child := next S (underlying s) in
+    exists begun,
+      atomic_react_begin (underlying s) owner handler event = Some begun /\
+      captured_endpoint_closing begun child = false /\
+      after = InvState begun ((owner, child) :: admitted s) (confirmed s) (expired s).
+  Proof.
+    unfold admit_scope.
+    destruct (atomic_react_begin (underlying s) owner handler event) as [begun|] eqn:Begin;
+      [|discriminate].
+    destruct (captured_endpoint_closing begun (next S (underlying s))) eqn:Open;
+      [discriminate|].
+    intros [= <-]. now exists begun.
+  Qed.
+
   Lemma core_transition_projects s l after :
     core_transition s l = Some after ->
     IStep (underlying s) (ICore l) = Some (underlying after).
   Proof.
     unfold core_transition.
     destruct (IStep (underlying s) (ICore l)); cbn; [intros [= <-]; reflexivity|discriminate].
+  Qed.
+
+  Lemma settle_scope_projects s child outcome after :
+    settle_scope s child outcome = Some after ->
+    IStep (underlying s) (ICore (ODispose child)) = Some (underlying after).
+  Proof.
+    unfold settle_scope. destruct (pending_scope s child && negb (logged s child)); [|discriminate].
+    destruct (core_transition s (ODispose child)) as [mid|] eqn:Projection; cbn; [|discriminate].
+    intros [= <-]. destruct outcome; now apply core_transition_projects in Projection.
   Qed.
 
   Lemma core_projects s l after :
@@ -230,19 +307,18 @@ Section Invocation.
     invocation_step s l = Some after ->
     exists word, IRun (underlying s) word = Some (underlying after).
   Proof.
-    destruct l as [l|owner handler event|child]; intro H.
+    destruct l as [l|owner handler event|child|child]; intro H.
     - exists [ICore l]. cbn [irun]. now rewrite (core_projects s l after H).
     - cbn [invocation_step] in H.
-      destruct (atomic_react_begin (underlying s) owner handler event) as [γ|] eqn:Ha;
-        cbn in H; [|discriminate].
-      injection H as <-.
+      destruct (admit_scope_checks_open_endpoints _ _ _ _ _ H) as (γ & Ha & _ & ->).
       apply atomic_admission_projects_and_inherits in Ha as [Hword _].
       exists [IReact owner handler event; ICore (LBegin (next S (underlying s)))].
       exact Hword.
-    - cbn [invocation_step] in H.
-      destruct (pending_scope s child); [|discriminate].
+    - exists [ICore (ODispose child)]. cbn [irun].
+      now rewrite (settle_scope_projects s child HostConfirmed after H).
+    - cbn [invocation_step] in H. destruct (blocks_retirement s child); [|discriminate].
       exists [ICore (ODispose child)]. cbn [irun].
-      now rewrite (core_transition_projects s (ODispose child) after H).
+      now rewrite (settle_scope_projects s child ForcedExpired after H).
   Qed.
 
   Lemma irun_cat s prefix suffix :
@@ -352,6 +428,7 @@ End Invocation.
 
 Print Assumptions atomic_admission_projects_and_inherits.
 Print Assumptions atomic_admission_starts_fresh_child.
+Print Assumptions admit_scope_checks_open_endpoints.
 Print Assumptions invocation_run_projects.
 Print Assumptions invocation_run_effect_exact.
 Print Assumptions invocation_lifecycle_terminates.
