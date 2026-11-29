@@ -33,3 +33,39 @@ effect fibers and their dependencies. [Resource.v](../errors/theories/Resource.v
 records release or leakage when a resource operation already installed in
 the managed store is undone. Relating a ledger outcome to that model
 requires identifying the exact core operation token.
+
+## Native acquisition and undo boundary
+
+[AsyncResourceBoundary.v](../errors/theories/AsyncResourceBoundary.v) uses
+the prepare/commit interpretation of [Async.v](../errors/theories/Async.v).
+An external answer selects the actual input of a Core operation. A refused
+preparation becomes a program failure and creates no acquired-operation
+entry.
+
+For a disposed requester that is still Loading, the proof follows the
+original Core rules. The declared dependency, captured PID and actual
+binding identify the service state. A successful `IsAcq` operation takes
+the current Core token, enters `oplog` and pushes the actual inverse as a
+`UOp` on that fiber's stack. The stale request cannot finish publication.
+Its following `LDivert` keeps the stack, and `Resource.popped` finds that
+exact token. If the native undo is enabled, the same managed successor
+underlies both the release and leak outcomes.
+
+The examples run the original `Resource.rrun_labels` on a table produced
+by `Async.prog'`. They check a successful late landing, the two physical
+release outcomes, a refused preparation, two installed acquisitions on
+separate episodes of one fiber, and complete retirement. If diversion
+occurs before the result, `LStep` cannot commit it. A restart followed by
+a new begin can reproduce the same fiber, program, dependency view and
+allocator value when no operation committed in between. A host completion
+therefore needs a reservation identity that survives sealing and
+distinguishes those episodes.
+
+An integration must link a pending ticket to the actual loading episode
+before dispatch. It must either defer diversion for a particular in-flight
+iteration or record a post-diversion success as a separate physical
+compensation obligation. The present boundary lemmas use native
+`Resource` accounting for the first case. The ledger models the second
+case independently. Linking those cases with a single reservation and
+proving joint recovery and progress remain open. The external release
+outcome remains a host observation.
