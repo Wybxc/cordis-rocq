@@ -55,6 +55,8 @@ node make-restarts.mjs session-superagent 3 webserver > scenarios/p3-superagent.
 sh run.sh p3-superagent scenarios/p3-superagent.json dsh-session-superagent@0.10.12
 # P4 index-inject 行: 装上, 停用, webServer 缺席时启用, webServer 回来
 sh run.sh whale-index-inject scenarios/whale-index-inject.json dsh-whale-widget@0.4.2
+# EDSL 写的演示插件 (edsl/dsh/demo, 经适配层与 dsh 服务端口): 中途撞名时已登记的路由撤销, webServer 重启时重新登记
+sh run.sh edsl-demo scenarios/edsl-demo.json link:/mnt/d/cordis-rocq/edsl/dsh/demo
 # P5 非默认配置: 热更新打开 prime-memory 的封印工具组, 再带配置重启, 最后停用
 sh run.sh memory-tool-groups scenarios/memory-tool-groups.json dsh-prime-memory@0.26.72
 

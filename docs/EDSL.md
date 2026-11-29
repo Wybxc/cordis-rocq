@@ -274,7 +274,7 @@ EDSL 程序经适配层(`edsl/runtime/cordis.js`,10.5)在真实 Cordis 上运行
 | 2 | Racket 实现:`#lang cordis`、`define-plugin`、四个解释(JS 生成、演算执行、静态分析、初始 AST) | 三个解释完成,另有 OCaml 版;演算执行的解释没有做 |
 | 3 | 写垫片 `rt`(手写版) | 完成;已补上 restart、失败按视图记录、释放失败的记录,与 keys/、贡献键的不一致见第 12 节 |
 | 4 | 演算扩展可选依赖,重做合流证明(Rocq) | 完成(EXTENSIONS.md E1a–E1e) |
-| 5 | 第一批改写:dsh-windows-mcp、dsh-whale-widget。它们主要是路由加工具,而它们的 bug 正是 (d) 类泄漏,最能检验 `resource` 与语言的实际可用性 | 未开始;Cordis 适配层已有(10.5),还缺 dsh 宿主服务(tools、webServer)的端口 |
+| 5 | 第一批改写:dsh-windows-mcp、dsh-whale-widget。它们主要是路由加工具,而它们的 bug 正是 (d) 类泄漏,最能检验 `resource` 与语言的实际可用性 | 未开始;Cordis 适配层(10.5)与 tools、webServer 的端口(10.6)已有,演示插件已在真实宿主上跑过 |
 | 6 | 差分测试 | 演算对 Cordis 已有(`difftest/`);`rt.js` 对抽取的 `step` 已做(`difftest/rt/`);EDSL 程序经适配层在 Cordis 上已做(`DIFFTEST_STYLE=edsl`,第 8 节) |
 | 7 | 评估 Rocq → OCaml → JS 的运行时抽取 | 未尝试;`difftest/Extract.v` 已能把 `step` 抽到 OCaml,js_of_ocaml 已装好 |
 
@@ -372,9 +372,8 @@ spawn。语义就是 Ext/Optional.v 的"在场集变化时一律重载",区别�
 
 **还没有做的。**
 
-- 只在 Node 里直接加载 Cordis 源码运行,没有进 dsh 宿主。
-- 服务只有 EDSL 自己提供的贡献绑定。要改写 dsh 插件(第 9 节第 5 步),还要给 dsh 已有的服务(`tools`、
-  `webServer` 等)写端口:把 `put` 落到它们的登记 API 上,把登记返回的 disposer 收进撤销栈。
+- ~~只在 Node 里直接加载 Cordis 源码运行,没有进 dsh 宿主;服务只有 EDSL 自己的贡献绑定。~~ 已有 dsh 服务端口,
+  并在真实宿主上跑过,见 10.6。
 - ~~适配层没有进对拍。~~ 已接进 `difftest/`(`DIFFTEST_STYLE=edsl`,同日):组件库写成 EDSL 程序,经适配层
   在 Cordis 上运行,事件序列在以贡献多重集为服务的演算实例上重放。长度不超过 4 的 269 799 个用例中,
   除了宿主层的差异 c(插入时不检查提供冲突,1 452 个,与其他写法相同),全部与演算一致;差异 e 在 fn、gen
@@ -382,6 +381,45 @@ spawn。语义就是 Ext/Optional.v 的"在场集变化时一律重载",区别�
   对象,不是 Racket/OCaml 前端生成的 JS,但两者形状相同,都经 `toCordis`。
 - 失败按视图记录(`ViewFail.v`)、restart 在适配层上沿用 Cordis 的行为:失败的 fiber 停在 FAILED,
   依赖换了提供者也不重试(errors/DESIGN.md 第 2 节记的 Cordis 现状)。
+
+### 10.6 dsh 服务端口(2026-11-29)
+
+端口让 EDSL 的键直接对应宿主已有的服务(`cordis.js` 的 `definePort`;dsh 的端口在 `runtime/dsh.js`):
+
+| 键 | put 的值 | 落到 | 宿主的登记 |
+|---|---|---|---|
+| `tools` | `{ name, description, parameters, output, execute, when? }` | `tools.register(def, { when })` | owned:经调用者的 `ctx.effect`,同层重名抛错 |
+| `webServer` | `{ kind?, path, handler }` | `webServer.register(route)`,`kind` 默认 `exact` | bare:只返回裸 disposer,重名抛错 |
+| | `{ upgrade: path, handler }` | `webServer.registerUpgrade` | bare |
+| | `{ tapIndex: transform }` | `webServer.tapIndex` | bare |
+
+两种登记在适配层里一样处理:登记返回的 disposer 放进撤销栈,owned 的同时从 fiber 上摘下。于是 bare 登记
+也随卸载、中途失败和放弃加载按 LIFO 撤销。checker 的 A 类见证(先登记一批路由、最后才统一登记撤销,中途
+撞名就泄漏)和 R1(先做效应、后登记逆)在这种写法下写不出来。宿主拒绝登记时抛错,即演算中被拒的操作,
+加载失败并撤销已经登记的部分。端口没有冻结部分,不能 `read`;EDSL 插件也不能 `provide` 端口键。
+`tools.restrict` 要 agent 的作用域,属于交集生命期,还没有端口。
+
+**在真实宿主上的结果**(`edsl/dsh/demo/`,场景 `checker/real/scenarios/edsl-demo.json`,npm 发布版 dsh
+0.2.2-rc.5)。演示插件用 EDSL 写,登记两条路由和一个工具,载荷经 `I.lazy` 惰性构造:
+
+| 步骤 | 结果 |
+|---|---|
+| 装上 | ACTIVE;`/edsl-demo/*` 两条路由,GET 200;工具已登记 |
+| 停用 | 路由 0 条,GET 404;工具消失 |
+| 驱动占住第 2 条路由,再启用 | FAILED(`duplicate exact route "/edsl-demo/b"`);第 1 条路由已撤销,GET 404,表上只剩驱动的占位;工具未登记 |
+| 撤掉占位,停用再启用 | ACTIVE;两条路由,工具已登记 |
+| 停用 webServer | 插件 PENDING,工具随之撤销 |
+| 重新启用 webServer | 插件重新 ACTIVE;两条路由重新登记(新的处理器),GET 200;工具已登记 |
+| 最后停用 | 路由 0 条,工具 0 个 |
+
+第三行是与 checker 的 A 类插件(dshmarket、dsh-remote、dsh-whale-widget 等)对照的那一步:它们在同样的
+撞名下留着第 1 条路由,由已经失败的旧实例应答,直到宿主重启。
+
+写的时候遇到一处:演示插件的 `package.json` 声明了 `"type": "module"`,同目录下 CommonJS 写的载荷要用
+`.cjs` 扩展名,否则路由一被调用处理器就抛错(宿主答 400)。
+
+**还没有做的。** 演示插件是手写的程序对象,不是 Racket/OCaml 前端生成的;前端还不知道端口键(键检查
+只看 inject 列表,不区分端口)。第 9 节第 5 步的两个插件还没有改写。
 
 ## 11. 待定问题
 

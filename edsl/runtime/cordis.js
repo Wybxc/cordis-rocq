@@ -19,8 +19,15 @@
 //     dispose 内层,按新的 S 重新 spawn。这就是 Ext/Optional.v 的"在场集变化时一律重载",只是重载的
 //     是内层 fiber,外壳本身一直 Active。
 //
-// 服务只有贡献模型一种形状(docs/OPLIB.md):键 k 的服务值是 Binding,冻结部分 F 加贡献多重集 C,
-// 在 Cordis 中的服务名是 svc(k)。贡献与提供的值经 rt.js 的 seal 包装,撤销时作废。
+// 服务有两种:
+//   - EDSL 自己的服务只有贡献模型一种形状(docs/OPLIB.md):键 k 的服务值是 Binding,冻结部分 F 加贡献
+//     多重集 C,在 Cordis 中的服务名是 svc(k)。
+//   - 宿主端口:键 k 对应宿主已有的服务(如 dsh 的 tools、webServer),由 definePort 声明。put 落到宿主的
+//     登记 API 上,登记返回的 disposer 收进撤销栈:宿主经调用者的 ctx.effect 登记的(owned)从 fiber 上
+//     摘下,只返回裸 disposer 的(bare,如 webServer.register)本来就不归任何 fiber,收进来之后同样随
+//     卸载、中途失败与放弃加载撤销。宿主拒绝登记(如重名)时抛错,即演算中被拒的操作,加载失败。
+//     端口没有冻结部分,不能 read;EDSL 插件也不能 provide 端口键。
+// 贡献与提供的值经 rt.js 的 seal 包装,撤销时作废(宿主缓存的闭包随之失效)。
 
 const { I, payload, freeze, seal } = require("./rt.js");
 
@@ -29,6 +36,12 @@ const svc = (k) => "edsl_" + String(k).replace(/[^A-Za-z0-9_]/g, "_");
 class Binding {
   constructor(F) { this.F = F; this.C = []; }
 }
+
+// 宿主端口:key -> { service: 宿主的服务名, put(service, value, ctx) -> disposer }
+const ports = new Map();
+function definePort(key, port) { ports.set(key, port); }
+// 键在 Cordis 中的服务名
+const cname = (k) => ports.get(k)?.service ?? svc(k);
 
 // 观察钩子:只供测试(difftest 的 edsl 写法)记录事件,默认什么也不做。
 // observe(event, ctx, key, value):event 为 put / unput(贡献生效 / 撤回之后)、provide(提供之后)。
@@ -60,7 +73,7 @@ function makeApply(plugin, present) {
       };
 
       const binding = (key, own) => {
-        if (inject.includes(key)) return ctx[svc(key)];
+        if (inject.includes(key)) return ports.has(key) ? { port: ports.get(key), service: ctx[cname(key)] } : ctx[svc(key)];
         if (plugin.optional.includes(key)) return undefined; // 不在场的可选依赖
         if (plugin.provide.includes(key)) return own;
         throw new Error(`undeclared key ${key}`);
@@ -75,12 +88,24 @@ function makeApply(plugin, present) {
               if (ins.op === "readOpt") return null;
               throw new Error(`cannot resolve ${ins.key}`);
             }
+            if (b.port) throw new Error(`host port ${ins.key} cannot be read`);
             return b.F;
           }
           case "put": {
             const b = binding(ins.key, owned.get(ins.key));
             if (!b) throw new Error(`cannot resolve ${ins.key}`);
             const cell = { revoked: false, who: `${plugin.name} put ${ins.key}` };
+            if (b.port) {
+              const undo = b.port.put(b.service, seal(ins.value, cell), ctx);
+              detach(ctx, undo); // owned 的从 fiber 上摘下;bare 的本来就不在 fiber 上
+              hooks.observe("put", ctx, ins.key, ins.value);
+              acc.unshift(async () => {
+                await undo();
+                cell.revoked = true;
+                hooks.observe("unput", ctx, ins.key, ins.value);
+              });
+              return undefined;
+            }
             const entry = { value: seal(ins.value, cell) };
             b.C.push(entry);
             hooks.observe("put", ctx, ins.key, ins.value);
@@ -92,7 +117,7 @@ function makeApply(plugin, present) {
             return undefined;
           }
           case "provide": {
-            if (!plugin.provide.includes(ins.key)) throw new Error(`EConflict ${ins.key}`);
+            if (!plugin.provide.includes(ins.key) || ports.has(ins.key)) throw new Error(`EConflict ${ins.key}`);
             const cell = { revoked: false, who: `${plugin.name} provide ${ins.key}` };
             const b = new Binding(seal(ins.value, cell));
             const withdraw = detach(ctx, ctx.provide(svc(ins.key), b)); // 键已被占用时抛错,即 EConflict
@@ -159,7 +184,7 @@ function makeApply(plugin, present) {
 function makeShell(plugin) {
   return (ctx) => {
     let cur = null, curSet = null, queue = Promise.resolve(), dead = false;
-    const presentSet = () => plugin.optional.filter((k) => ctx.get(svc(k)) !== undefined);
+    const presentSet = () => plugin.optional.filter((k) => ctx.get(cname(k)) !== undefined);
     const same = (a, b) => a.length === b.length && a.every((k, i) => k === b[i]);
     // 换内层是一串异步动作,排成队列;外壳卸载时先停队列,再卸载当前的内层。
     // 内层的 disposer 从外壳 fiber 上摘下,只由这里负责,否则外壳卸载后排队的任务还可能再 spawn 一个。
@@ -171,7 +196,7 @@ function makeShell(plugin) {
         if (cur) { const c = cur; cur = null; await c(); }
         if (dead) return;
         curSet = s;
-        const inner = ctx.plugin({ name: plugin.name, inject: [...plugin.inject, ...s].map(svc), apply: makeApply(plugin, s) });
+        const inner = ctx.plugin({ name: plugin.name, inject: [...plugin.inject, ...s].map(cname), apply: makeApply(plugin, s) });
         cur = detach(ctx, inner.dispose);
       }).catch((e) => ctx.logger.error(e));
     };
@@ -191,8 +216,8 @@ function toCordis(plugin) {
   let p = cache.get(plugin);
   if (!p) {
     p = plugin.optional.length
-      ? { name: plugin.name, inject: plugin.inject.map(svc), apply: makeShell(plugin) }
-      : { name: plugin.name, inject: plugin.inject.map(svc), apply: makeApply(plugin, []) };
+      ? { name: plugin.name, inject: plugin.inject.map(cname), apply: makeShell(plugin) }
+      : { name: plugin.name, inject: plugin.inject.map(cname), apply: makeApply(plugin, []) };
     cache.set(plugin, p);
   }
   return p;
@@ -204,4 +229,4 @@ function contributions(ctx, key) {
   return b ? b.C.map((e) => e.value) : null;
 }
 
-module.exports = { I, payload, toCordis, contributions, resources, svc, hooks, Binding };
+module.exports = { I, payload, toCordis, contributions, resources, svc, hooks, Binding, definePort };
