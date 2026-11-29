@@ -13,8 +13,8 @@ Section Exactness.
 Context {K : Type} (key_eq : forall x y : K, {x = y} + {x <> y}).
 Context (Sigma : Service) {C : Type} (prog : C -> @Component K Sigma C).
 Context (IsAcq : Op Sigma -> bool).
-#[local] Abbreviation State := (@Calculus.State K Sigma C).
-#[local] Abbreviation RState := (@Resource.RState K Sigma C).
+Local Notation State := (@Calculus.State K Sigma C).
+Local Notation RState := (@Resource.RState K Sigma C).
 
 Lemma live_is_an_item (s : State) t :
   Live Sigma s t <-> exists k p, StateInv.Item Sigma s k p t.
@@ -73,11 +73,11 @@ Section OutcomeAccounting.
 Context {K : Type} (key_eq : forall x y : K, {x = y} + {x <> y}).
 Context (Sigma : Service) {C : Type} (prog : C -> @Component K Sigma C).
 Context (IsAcq : Op Sigma -> bool).
-#[local] Abbreviation RState := (@Resource.RState K Sigma C).
-#[local] Abbreviation journal := (oplog Sigma).
-#[local] Abbreviation invariant Kb := (StateInv.SInv key_eq Sigma prog Kb).
-#[local] Abbreviation rstep := (Resource.rstep key_eq Sigma prog IsAcq).
-#[local] Abbreviation rrun := (Resource.rrun_labels key_eq Sigma prog IsAcq).
+Local Notation RState := (@Resource.RState K Sigma C).
+Local Notation journal := (oplog Sigma).
+Local Notation invariant := (StateInv.SInv key_eq Sigma prog).
+Local Notation rstep := (Resource.rstep key_eq Sigma prog IsAcq).
+Local Notation rrun := (Resource.rrun_labels key_eq Sigma prog IsAcq).
 
 Definition outcomes (s : RState) := released Sigma s ++ leaked Sigma s.
 

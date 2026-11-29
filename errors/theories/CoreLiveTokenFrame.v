@@ -10,8 +10,8 @@ Import ListNotations.
 Section Frames.
 Context {K : Type} (key_eq : forall a b : K, {a = b} + {a <> b}).
 Context (Sigma : Service) {C : Type} (prog : C -> @Component K Sigma C).
-#[local] Abbreviation State := (@Calculus.State K Sigma C).
-#[local] Abbreviation Live := (Resource.Live Sigma).
+Local Notation State := (@Calculus.State K Sigma C).
+Local Notation Live := (Resource.Live Sigma).
 
 Lemma live_in_fiber (s : State) t n f k p g :
   fibers Sigma s n = Some f ->

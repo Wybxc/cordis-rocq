@@ -20,9 +20,9 @@ Section NativeBoundary.
   Context (Σ : Service) (prog : C -> @Component K Σ C).
   Variable IsAcq : Op Σ -> bool.
 
-  #[local] Abbreviation State := (@State K Σ C).
-  #[local] Abbreviation step := (step key_eq Σ prog).
-  #[local] Abbreviation rstep := (rstep key_eq Σ prog IsAcq).
+  Local Notation State := (@State K Σ C).
+  Local Notation step := (step key_eq Σ prog).
+  Local Notation rstep := (rstep key_eq Σ prog IsAcq).
 
   (** In the prepare/commit interpretation of Async, an external answer
       selects the operation that the current native program can commit. *)
@@ -138,7 +138,7 @@ Module Example.
     map RCore [OInsert Provider; LBegin 0; LStep 0; LStep 0;
                OInsert Requester; LBegin 2].
   Definition prefix := loading ++ [RCore (ODispose 2)].
-  #[local] Abbreviation run :=
+  Local Notation run :=
     (rrun_labels Nat.eq_dec counter programs is_acquire (@rinit nat counter Kind)).
 
   Example landing_before_diversion_can_be_released_or_logged :
