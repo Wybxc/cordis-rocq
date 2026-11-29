@@ -231,6 +231,32 @@ val lrun :
 
 val listeners : ('a1 -> 'a1 -> bool) -> service
 
+type ('k, 'c) vState = { vcore : ('k, 'c) state;
+                         fview : (int -> 'k view option) }
+
+val vcore : service -> ('a1, 'a2) vState -> ('a1, 'a2) state
+
+val fview : service -> ('a1, 'a2) vState -> int -> 'a1 view option
+
+val vinit : service -> ('a1, 'a2) vState
+
+type 'c vLabel =
+| VCore of 'c label
+| VClear of int
+
+val vupd :
+  (int -> 'a1 view option) -> int -> 'a1 view option -> int -> 'a1 view option
+
+val unloading_view : service -> ('a1, 'a2) state -> int -> 'a1 view option
+
+val clearable :
+  ('a1 -> 'a1 -> bool) -> service -> ('a2 -> ('a1, 'a2) component) -> ('a1,
+  'a2) state -> (int -> 'a1 view option) -> int -> bool
+
+val vstep :
+  ('a1 -> 'a1 -> bool) -> service -> ('a2 -> ('a1, 'a2) component) -> ('a1,
+  'a2) vState -> 'a2 vLabel -> ('a1, 'a2) vState option
+
 val _UU03a3_R : service
 
 type dComp = (int, int) component
@@ -296,3 +322,11 @@ val lop_val : lState -> int -> int option
 val lbinding : lState -> int -> (int * int list) option
 
 val linstr : lProg -> int * int list
+
+type lVState = (int, int) vState
+
+val lvinit : lVState
+
+val lvstep : (int -> lComp) -> lVState -> int vLabel -> lVState option
+
+val lvenabled : (int -> lComp) -> lVState -> int vLabel list

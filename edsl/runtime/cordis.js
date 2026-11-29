@@ -13,6 +13,12 @@
 //   - 每个操作是一个原子步。apply 返回 async 生成器,每执行一条指令就交出一次;Cordis 在两次迭代之间
 //     检查 epoch,target 变了就停下(放弃加载),已登记的撤销照常执行。
 //   - 守卫。Cordis 卸载提供者之前先等全部依赖者卸载(fiber.ts 的 _unload),与演算的 held 相同。
+//   - 失败按视图记录(errors/ViewFail.v)。Cordis 里失败的 fiber 只能经 update() 恢复,依赖换了实例也不重跑
+//     (Fiber._setEpoch 见 _error 即返回)。演算的 VClear 是:失败只对它所在的视图有效,target 不再是失败时的
+//     视图(某个依赖换了提供者、消失)就清除失败,之后照常加载。Cordis 的 epoch(修订号 + 每个依赖实例的 uid)
+//     正是视图,所以适配层接住每个 fiber 的 _setEpoch:记下失败那次加载的 epoch,新 epoch 与它不同就清除
+//     _error,再交给原来的 _setEpoch(新 epoch 非空即重新加载;为空则停在 PENDING,补发一次状态事件)。
+//     这是适配层碰 Cordis 内部的第二处(_setEpoch、_error、_runner、_updateState)。
 //   - 只能访问声明过的键。读写都按插件声明的 inject/optional/provide 解析,未声明即失败。
 //   - 可选依赖。Cordis 没有可选依赖。有可选依赖的插件变成一个外壳 fiber:它只 inject 必需依赖,
 //     监视可选依赖的提供者是否 Active,按在场集 S spawn 内层 fiber(inject 必需依赖 ∪ S);S 变了就
@@ -62,11 +68,47 @@ function detach(ctx, dispose) {
   return dispose;
 }
 
+// ViewFail:见文件头。每个 fiber 只装一次;fview 是最近一次加载开始时的 epoch,失败时它就是失败的视图
+// (Cordis 只在 epoch 未变时把加载记为失败)。
+// 视图只看依赖实例的 uid,不看修订号:restart() 只加修订号,而演算的 ORestart 对失败的 fiber 不起作用。
+// VClear 只作用于 Inactive 的失败 fiber(演算在 L-Unloaded 时才记下 fview)。失败的加载还在卸载时
+// (inertia 在途)视图变了,就等卸载完,再用 _refresh() 按当前的提供者重算一次视图,交回这里判断。
+const FVIEW = Symbol("edsl.fview");
+const RECHECK = Symbol("edsl.recheck");
+const viewOf = (epoch) => (epoch === "__INACTIVE__" ? null : epoch.slice(epoch.indexOf(":") + 1 || epoch.length));
+function recheckLater(fiber) {
+  if (fiber[RECHECK]) return;
+  fiber[RECHECK] = true;
+  const wait = () => fiber.inertia.then(() => {
+    if (fiber.uid === null) { fiber[RECHECK] = false; return; }
+    if (fiber.inertia) return wait();
+    fiber[RECHECK] = false;
+    fiber._refresh();
+  }, () => { fiber[RECHECK] = false; });
+  wait();
+}
+function viewFail(fiber) {
+  const installed = fiber[FVIEW] !== undefined;
+  fiber[FVIEW] = viewOf(fiber._runner.epoch);
+  if (installed) return;
+  const setEpoch = fiber._setEpoch;
+  fiber._setEpoch = function (epoch) {
+    // 已 dispose 的(uid 为 null)走 Cordis 自己的卸载路径,演算里由 LRemove 移除,不必先清除
+    if (this._error && this.uid !== null && viewOf(epoch) !== this[FVIEW]) {
+      if (this.inertia) { recheckLater(this); return; }
+      this._error = undefined;
+      if (epoch === this._runner.epoch) this._updateState(() => {}); // FAILED -> PENDING
+    }
+    return setEpoch.call(this, epoch);
+  };
+}
+
 // 一次加载:按顺序执行指令,撤销项压入 acc(表头是最近的一项)
 function makeApply(plugin, present) {
   const inject = [...plugin.inject, ...present];
   // 箭头函数:普通 function 会被 Cordis 当成类(isConstructor),用 new 调用
   return (ctx) => {
+    viewFail(ctx.fiber);
     return (async function* () {
       const acc = [];
       let dead = false;

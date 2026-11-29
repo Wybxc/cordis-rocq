@@ -387,8 +387,19 @@ spawn。语义就是 Ext/Optional.v 的"在场集变化时一律重载",区别�
   除了宿主层的差异 c(插入时不检查提供冲突,1 452 个,与其他写法相同),全部与演算一致;差异 e 在 fn、gen
   写法下有 5 000 多个,这里为 0。变异检查见 difftest/README.md "EDSL 写法"。对拍用的插件是手写的 EDSL 程序
   对象,不是 Racket/OCaml 前端生成的 JS,但两者形状相同,都经 `toCordis`。
-- 失败按视图记录(`ViewFail.v`)、restart 在适配层上沿用 Cordis 的行为:失败的 fiber 停在 FAILED,
-  依赖换了提供者也不重试(errors/DESIGN.md 第 2 节记的 Cordis 现状)。
+- ~~失败按视图记录(`ViewFail.v`)在适配层上沿用 Cordis 的行为。~~ 已跟上(同日)。Cordis 里失败的 fiber
+  只能经 `update()` 恢复,依赖换了实例也不重跑(`Fiber._setEpoch` 见 `_error` 即返回)。Cordis 的 epoch 是
+  "修订号 + 每个依赖实例的 uid",去掉修订号正是演算的视图,所以适配层接住每个 fiber 的 `_setEpoch`:
+  记下失败那次加载的视图,新视图与它不同就清除 `_error`(VClear),再交给原来的 `_setEpoch`。新视图非空
+  就重新加载;为空(依赖消失)就停在 PENDING,并补发一次状态事件。不看修订号,是因为 `restart()` 只加
+  修订号,而 ORestart 对失败的 fiber 不起作用;已 dispose 的 fiber 走 Cordis 自己的卸载路径,不清除。
+  VClear 只作用于 Inactive 的失败 fiber:失败的加载还在卸载时视图就变了,要等卸载完再用 `_refresh()` 按当前
+  的提供者重算视图。第一版没有这一条,在卸载中途就清除,长度 4 的对拍查出 32 个分歧(Cordis 报 PENDING,
+  演算还在 Unloading),长度 3 的用例覆盖不到。
+  这是适配层碰 Cordis 内部的第二处(`_setEpoch`、`_error`、`_runner`、`_updateState`)。
+  检查:`edsl/test/cordis.mjs` 一项(同一视图下停在 FAILED、restart 不清除、提供者消失即 PENDING、换了提供者
+  即 ACTIVE;去掉这层即失败);difftest 的 edsl 写法改用 `ViewFail.v` 重放(difftest/README.md "EDSL 写法");
+  真实宿主上无可选依赖的演示插件重跑 P2,撞名失败后重启 webServer 即恢复(10.6)。
 
 ### 10.6 dsh 服务端口(2026-11-29)
 
@@ -426,6 +437,11 @@ spawn。语义就是 Ext/Optional.v 的"在场集变化时一律重载",区别�
 | 停用 webServer | 插件 PENDING,工具随之撤销 |
 | 重新启用 webServer | 插件重新 ACTIVE;两条路由重新登记(新的处理器),GET 200;工具已登记 |
 | 最后停用 | 路由 0 条,工具 0 个 |
+
+适配层跟上 ViewFail 之后(10.5),又用它重跑了 checker 的 P2 序列(`scenarios/p2-edsl-demo.json`,由
+`make-fault-restart.mjs` 生成):占住第 2 条路由后启用,FAILED,第 1 条已撤销;接着重启 webServer,
+**ACTIVE,两条路由,GET 200**。原插件在同一序列下内层一直 FAILED,只有重启插件才恢复(checker/FINDINGS.md P2)。
+演示插件没有可选依赖,是单个 fiber,所以这里的恢复来自适配层,不是来自外壳结构。
 
 第三行是与 checker 的 A 类插件(dshmarket、dsh-remote、dsh-whale-widget 等)对照的那一步:它们在同样的
 撞名下留着第 1 条路由,由已经失败的旧实例应答,直到宿主重启。
@@ -484,10 +500,10 @@ spawn。语义就是 Ext/Optional.v 的"在场集变化时一律重载",区别�
 GET 已登记的路由得到 401:原插件的信任栅栏把请求交给宿主的 `connection.requestRejection`,驱动的请求不带
 浏览器凭据。这说明应答的是原插件的处理器(对照演示插件(10.6)的 200)。
 
-P2 那一行的差别来自结构,不是适配层的功劳:内层有可选依赖,是一个外壳(10.5),外壳 inject 了 webServer。
-webServer 换了实例,Cordis 重载外壳,失败的内层 fiber 随之卸载,新的内层按新的视图加载。这正是
-`errors/ViewFail.v` 的 VClear(失败只对它所在的视图有效)。没有可选依赖的插件在 Cordis 上仍停在 FAILED
-(`Fiber._setEpoch` 不重跑失败的 fiber),所以适配层一般性地跟上 ViewFail 仍是待办。
+P2 那一行是 `errors/ViewFail.v` 的 VClear(失败只对它所在的视图有效)。这次运行时适配层还没有跟上 ViewFail,
+恢复来自结构:内层有可选依赖,是一个外壳(10.5),外壳 inject 了 webServer,webServer 换了实例,Cordis 重载
+外壳,失败的内层随之卸载,新的内层按新的视图加载。之后适配层对所有插件都按 ViewFail 处理(10.5),没有
+可选依赖的插件也同样恢复(10.6 末尾的 P2 重跑)。
 
 本地另有 `edsl/test/whale.mjs`(真实 Cordis,宿主服务是桩,7 项),检查同样的几步,外加一项:宿主缓存的旧
 处理器在重载后调用即抛错。
@@ -521,7 +537,7 @@ webServer 换了实例,Cordis 重载外壳,失败的内层 fiber 随之卸载,�
 
 | 演算 | 现在的原型 | 要做的 |
 |---|---|---|
-| **失败按视图记录**(errors/DESIGN.md 第 1 节,`ViewFail.v`):target 不再是失败时的视图,失败自动清除,fiber 重新加载 | **已完成**:`rt.js` 在 `L-Unloaded` 时记下视图,Inactive 时按 `VClear` 清除失败;对拍的演算实例换成 `ViewFail.v` | — |
+| **失败按视图记录**(errors/DESIGN.md 第 1 节,`ViewFail.v`):target 不再是失败时的视图,失败自动清除,fiber 重新加载 | **已完成**:`rt.js` 在 `L-Unloaded` 时记下视图,Inactive 时按 `VClear` 清除失败;对拍的演算实例换成 `ViewFail.v`。Cordis 适配层也已跟上(10.5),difftest 的 edsl 写法按 `ViewFail.v` 重放 | — |
 | **资源释放失败**(`Resource.v`):S 照常撤销,记入 `leaked`,只作诊断 | **已完成**:`rt.js` 维护 `released`/`leaked`,`edsl/test/run.js` 检查释放失败时其余资源照常释放、每个获取都已释放或记为泄漏 | — |
 | **外部读取 `EExt`**(`Async.v`、`AsyncKind.v`) | 没有 | 签名加 `ext/r`;分析器对任意世界检查有界与完整提供(`ebounded_unfold`、`eadp_unfold`);失败报告区分外部拒绝、程序失败、操作失败 |
 | **键卫生**(keys/,K1–K3):提供的键默认只给子树,显式导出;私有键按实例区分;导出名有多个提供者时冲突是确定的值 | 键是全局名字;安装时同时提供即抛错,`provide` 冲突即 `EConflict` 失败 | 签名区分私有与导出、`Local` 与 `Global` 依赖;链接期检查改为按作用域;垫片实现名字解析与 `X-Divert`/`X-Leave` 的改绑 |

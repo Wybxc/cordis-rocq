@@ -1,0 +1,127 @@
+[
+ {
+  "op": "settle"
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-demo",
+  "label": "装上后"
+ },
+ {
+  "op": "routes",
+  "prefix": "/edsl-demo",
+  "label": "装上后"
+ },
+ {
+  "op": "route",
+  "path": "/edsl-demo/a",
+  "label": "装上后"
+ },
+ {
+  "op": "disable",
+  "id": "edsl-demo"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "squat",
+  "path": "/edsl-demo/b"
+ },
+ {
+  "op": "enable",
+  "id": "edsl-demo"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-demo",
+  "label": "撞名后启用"
+ },
+ {
+  "op": "routes",
+  "prefix": "/edsl-demo",
+  "label": "撞名后启用"
+ },
+ {
+  "op": "route",
+  "path": "/edsl-demo/a",
+  "label": "撞名后启用"
+ },
+ {
+  "op": "disable",
+  "id": "webserver"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "enable",
+  "id": "webserver"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "wait",
+  "ms": 3000
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-demo",
+  "label": "重启 webServer 后"
+ },
+ {
+  "op": "routes",
+  "prefix": "/edsl-demo",
+  "label": "重启 webServer 后"
+ },
+ {
+  "op": "route",
+  "path": "/edsl-demo/a",
+  "label": "重启 webServer 后"
+ },
+ {
+  "op": "get",
+  "path": "/edsl-demo/a",
+  "label": "重启 webServer 后"
+ },
+ {
+  "op": "disable",
+  "id": "edsl-demo"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "enable",
+  "id": "edsl-demo"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "wait",
+  "ms": 3000
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-demo",
+  "label": "再重启插件后"
+ },
+ {
+  "op": "routes",
+  "prefix": "/edsl-demo",
+  "label": "再重启插件后"
+ },
+ {
+  "op": "route",
+  "path": "/edsl-demo/a",
+  "label": "再重启插件后"
+ },
+ {
+  "op": "done"
+ }
+]

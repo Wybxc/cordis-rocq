@@ -57,6 +57,9 @@ sh run.sh p3-superagent scenarios/p3-superagent.json dsh-session-superagent@0.10
 sh run.sh whale-index-inject scenarios/whale-index-inject.json dsh-whale-widget@0.4.2
 # EDSL 写的演示插件 (edsl/dsh/demo, 经适配层与 dsh 服务端口): 中途撞名时已登记的路由撤销, webServer 重启时重新登记
 sh run.sh edsl-demo scenarios/edsl-demo.json link:/mnt/d/cordis-rocq/edsl/dsh/demo
+# 适配层跟上 ViewFail 之后, 演示插件 (无可选依赖) 的 P2: 撞名失败后重启 webServer 即恢复
+node make-fault-restart.mjs edsl-demo /edsl-demo /edsl-demo/a /edsl-demo/b > scenarios/p2-edsl-demo.json
+sh run.sh p2-edsl-demo scenarios/p2-edsl-demo.json link:/mnt/d/cordis-rocq/edsl/dsh/demo
 # dsh-whale-widget 的 EDSL 改写 (edsl/dsh/whale): 与 whale.json, p2-whale.json, whale-index-inject.json 和进程级状态对照
 sh run.sh edsl-whale scenarios/edsl-whale.json link:/mnt/d/cordis-rocq/edsl/dsh/whale
 # P5 非默认配置: 热更新打开 prime-memory 的封印工具组, 再带配置重启, 最后停用

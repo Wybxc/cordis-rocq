@@ -26,7 +26,7 @@ DIFFTEST_MUTANT=fifo NAME=mutant-fifo sh run.sh 3     # 种一个已知错误, �
 `calc/calculus.ml` 是抽取出来的代码，已提交；改了演算之后在仓库根目录重新抽取：
 
 ```sh
-coqc -Q theories Cordis difftest/Extract.v
+coqc -Q theories Cordis -Q errors/theories CordisErr difftest/Extract.v   # 要先构建 errors/
 ```
 
 ## 结构
@@ -177,6 +177,13 @@ DESIGN 第 2 节 e 条与 2.1 节记的正是这一点，上游的约定是"互�
   Proxy 记下。
 - **中途动作同步执行。** 适配层的插件体是同步生成器，挂在 (c, j) 上的动作在交出第 j 条指令之前执行，不像
   fn、gen 写法那样再让出一次事件循环。
+- **失败按视图记录（2026-11-29）。** 适配层按 `errors/ViewFail.v` 处理失败（EDSL.md 10.5）：依赖消失或换了
+  提供者，失败即清除。replay 对 edsl 用例改用 `Extract.v` 中这个实例的 ViewFail 版本（`lvstep`、`lvenabled`），
+  在核心状态旁边记 `fview`：没有编排者 reset 的 FAILED → PENDING/LOADING 对应 `VClear n`，落定时的静止检查
+  也算上 `VClear`。核心写法（fn、gen）的 replay 同时收紧：FAILED → PENDING/LOADING 原先一律当作 OReset，
+  现在必须有一次编排者的 reset 在等，否则记为 `clear` 分歧（Cordis 自己从不清除失败，所以 fn、gen 没有
+  这类分歧）。长度 4 的对拍查出过适配层第一版的一个错：失败的加载还在卸载时依赖就消失了，适配层在卸载中途
+  清除失败，Cordis 报 PENDING 而演算还在 Unloading（32 个用例）；改成卸载完再判断之后消失。
 
 **结果。** 长度不超过 4，269 799 个用例，41 秒：
 
@@ -192,7 +199,9 @@ DESIGN 第 2 节 e 条与 2.1 节记的正是这一点，上游的约定是"互�
 
 **变异检查。** 让适配层把子 fiber 的 disposer 留给 Cordis（即用 Cordis 自己的 `Promise.all`），长度 3 的
 13 310 个用例中多出 107 个差异 e 的分歧（`retire-early` 103 个，`undo-order` 4 个），最短见证
-`insert P, insert Sp, dispose #1`，与 fn 写法的差异 e 是同一个现象。
+`insert P, insert Sp, dispose #1`，与 fn 写法的差异 e 是同一个现象。去掉适配层的 ViewFail（失败停在
+FAILED，Cordis 原来的行为），长度 3 多出 27 个 `not-quiet` 分歧：Cordis 落定了，演算还能走 `VClear`，
+见证之一 `insert P, dispose #0, insert F @P:0`。
 
 ## rt.js 对拍（2026-11-29）
 
