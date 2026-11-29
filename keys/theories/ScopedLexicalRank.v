@@ -482,8 +482,8 @@ Section LexicalRank.
         cbn [map existsb]. now rewrite public_name_eqb, IH.
       Qed.
 
-      Local Abbreviation SourceState := (@State (@Scoped.Key N) Σ (@Scoped.XC N C)).
-      Local Abbreviation RenamedState := (@State (@Scoped.Key Name) Σ (@Scoped.XC Name Clone)).
+      Local Notation SourceState := (@State (@Scoped.Key N) Σ (@Scoped.XC N C)).
+      Local Notation RenamedState := (@State (@Scoped.Key Name) Σ (@Scoped.XC Name Clone)).
 
       (** Candidate correspondence needs the same enumerated fiber IDs and
           corresponding visible binding IDs at their actual scopes. This is
