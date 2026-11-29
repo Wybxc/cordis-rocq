@@ -1,16 +1,15 @@
-(** * A rank certificate for lexical private dependencies
+(** * A rank certificate for lexical dependencies
 
-    A private dependency points to one declared ancestor. Its rank already
-    increases along the ancestry path. Global dependencies still require an
-    edge from every matching exporter. This module turns those two facts
-    into a [KAbove] certificate for a context-indexed, renamed table.
+    An exporting ancestor has one public-named provision. Its subtree still
+    reaches it lexically, while global dependencies use the selected exporter.
+    A purely private dependency points to a proper ancestor, whose rank
+    increases along the ancestry path.
 
-    The certificate leaves [Scoped.kstep] and its existing theorems intact.
-    It provides a table construction, exact private-key lookup, and rank and
-    program-bound transport. A compiler using the construction is responsible
-    for selecting root and child contexts in its execution correspondence. *)
+    The certificate leaves [Scoped.kstep] intact and transports bounds and
+    rank to the contextual table. Lookup and selection correspondence have
+    explicit environment and state premises. *)
 From Stdlib Require Import List PeanoNat Bool Lia.
-From Cordis Require Import Service Calculus Progress Termination.
+From Cordis Require Import Service Calculus Progress Termination Confluence.
 From CordisKeys Require Import Scoped ScopedTerm.
 Import ListNotations.
 
@@ -39,22 +38,6 @@ Section LexicalRank.
   Local Notation Name := (LexicalName N C).
   Local Notation has_private c name := (Scoped.nmem N_eq_dec name (privs c)).
 
-  (** Both possible program spawns and reaction handlers are included in
-      [creates]. Private declarations create no edge between two unrelated
-      branches that happen to use the same source name. *)
-  Definition LexicalAbove (provider consumer : C) : Prop :=
-    creates provider consumer \/
-    exists name, In name (exports provider) /\ In (Scoped.Global name) (deps consumer).
-
-  Lemma lexical_above_is_above provider consumer :
-    LexicalAbove provider consumer -> ScopedTerm.KAbove Σ source_table provider consumer.
-  Proof.
-    intros [Spawn|(name & Export & Global)]; [now right|].
-    left. exists name. split.
-    - unfold Scoped.xprovs. apply in_or_app. now right.
-    - apply in_map_iff. exists (Scoped.Global name). auto.
-  Qed.
-
   (** An ancestry has its nearest predecessor first. A contextual component
       can occur in several ancestries if several parents can create it. *)
   Inductive ContextOf (roots : C -> Prop) : C -> list C -> Prop :=
@@ -74,11 +57,61 @@ Section LexicalRank.
     now apply ScopedTerm.nmem_In in Provides.
   Qed.
 
+  Local Notation has_export c name := (Scoped.nmem N_eq_dec name (exports c)).
+
+  Definition original_name (name : Name) : N :=
+    match name with PublicName y | PrivateName _ y | VacantName y => y end.
+
+  (** Export is another way to reach the same physical provision. *)
+  Definition own_name c name : Name :=
+    if has_export c name then PublicName name
+    else if has_private c name then PrivateName c name else PublicName name.
+
+  Lemma own_name_keeps_original c name :
+    original_name (own_name c name) = name.
+  Proof. unfold own_name. now destruct (has_export c name), (has_private c name). Qed.
+
+  Lemma name_membership name names :
+    Scoped.nmem N_eq_dec name names = true <-> In name names.
+  Proof.
+    split; [apply ScopedTerm.nmem_In|].
+    intro InNames. unfold Scoped.nmem. apply existsb_exists. exists name.
+    split; [exact InNames|]. unfold Scoped.neqb. now destruct (N_eq_dec name name).
+  Qed.
+
+  Lemma exported_own_name c name :
+    In name (exports c) -> own_name c name = PublicName name.
+  Proof. intro Export. apply name_membership in Export. unfold own_name. now rewrite Export. Qed.
+
   Definition local_name (ancestry : list C) (name : N) : Name :=
     match nearest_private name ancestry with
-    | Some provider => PrivateName provider name
+    | Some provider => own_name provider name
     | None => VacantName name
     end.
+
+  Definition uses_public_name (roots : C -> Prop) consumer name : Prop :=
+    In (Scoped.Global name) (deps consumer) \/
+    In (Scoped.Local name) (deps consumer) /\
+    exists ancestry provider, ContextOf roots consumer ancestry /\
+      nearest_private name ancestry = Some provider /\ In name (exports provider).
+
+  (** A name-based public edge can arise from a global dependency or from
+      a local dependency whose nearest ancestor exports the same name in
+      some valid context. A purely private local use introduces no such edge. *)
+  Definition LexicalAbove (roots : C -> Prop) (provider consumer : C) : Prop :=
+    creates provider consumer \/
+    exists name, In name (exports provider) /\ uses_public_name roots consumer name.
+
+  Lemma lexical_above_is_above roots provider consumer :
+    LexicalAbove roots provider consumer -> ScopedTerm.KAbove Σ source_table provider consumer.
+  Proof.
+    intros [Spawn|(name & Export & Use)]; [now right|].
+    left. exists name. split.
+    - unfold Scoped.xprovs. apply in_or_app. now right.
+    - destruct Use as [Global|(Local & _)]; apply in_map_iff.
+      + exists (Scoped.Global name). auto.
+      + exists (Scoped.Local name). auto.
+  Qed.
 
   Definition rekey_dependency (ancestry : list C) (dep : @Scoped.Dep N) : @Scoped.Dep Name :=
     match dep with
@@ -95,7 +128,7 @@ Section LexicalRank.
       flat_map (fun '(c, scope) => map (fun name => (name, scope)) (privs c)) frames.
 
     Definition rekey_environment (frames : list Frame) : @Scoped.Env Name :=
-      flat_map (fun '(c, scope) => map (fun name => (PrivateName c name, scope)) (privs c)) frames.
+      flat_map (fun '(c, scope) => map (fun name => (own_name c name, scope)) (privs c)) frames.
 
     Definition nearest_frame (name : N) (frames : list Frame) : option Frame :=
       find (fun frame => has_private (fst frame) name) frames.
@@ -129,37 +162,50 @@ Section LexicalRank.
       unfold Scoped.nmem. now destruct (Scoped.neqb N_eq_dec name key).
     Qed.
 
-    Lemma private_neqb p q name other :
-      Scoped.neqb name_eq (PrivateName p name) (PrivateName q other) =
-      (if C_eq_dec p q then Scoped.neqb N_eq_dec name other else false).
+    Lemma own_neqb origin name other :
+      Scoped.neqb name_eq (own_name origin name) (own_name origin other) =
+      Scoped.neqb N_eq_dec name other.
     Proof.
       unfold Scoped.neqb.
-      destruct (C_eq_dec p q) as [Same|Different].
-      - subst q. destruct (N_eq_dec name other) as [Same|Different].
-        + subst other. destruct (name_eq (PrivateName p name) (PrivateName p name)); congruence.
-        + destruct (name_eq (PrivateName p name) (PrivateName p other)); congruence.
-      - destruct (name_eq (PrivateName p name) (PrivateName q other)); congruence.
+      destruct (N_eq_dec name other) as [->|Different].
+      - now destruct (name_eq (own_name origin other) (own_name origin other)).
+      - destruct (name_eq _ _) as [Same|_]; [|reflexivity].
+        apply (f_equal original_name) in Same.
+        now rewrite !own_name_keeps_original in Same.
     Qed.
 
-    Lemma assoc_private_frame name names provider origin scope :
-      Scoped.assoc name_eq (PrivateName provider name)
-        (map (fun entry => (PrivateName origin entry, scope)) names) =
-      if (if C_eq_dec provider origin then Scoped.nmem N_eq_dec name names else false)
-      then Some scope else None.
+    Lemma assoc_own_frame name names origin scope :
+      Scoped.assoc name_eq (own_name origin name)
+        (map (fun entry => (own_name origin entry, scope)) names) =
+      if Scoped.nmem N_eq_dec name names then Some scope else None.
     Proof.
-      induction names as [|key rest IH]; [now destruct (C_eq_dec provider origin)|].
-      cbn [map Scoped.assoc Scoped.nmem existsb]. rewrite private_neqb, IH.
-      unfold Scoped.nmem. destruct (C_eq_dec provider origin); [|reflexivity].
-      now destruct (Scoped.neqb N_eq_dec name key).
+      induction names as [|key rest IH]; [reflexivity|].
+      cbn [map Scoped.assoc Scoped.nmem existsb]. rewrite own_neqb, IH.
+      unfold Scoped.nmem. now destruct (Scoped.neqb N_eq_dec name key).
+    Qed.
+
+    Lemma assoc_no_original_name transformed names origin scope :
+      ~ In (original_name transformed) names ->
+      Scoped.assoc name_eq transformed
+        (map (fun entry => (own_name origin entry, scope)) names) = None.
+    Proof.
+      induction names as [|key rest IH]; [reflexivity|].
+      cbn [In map Scoped.assoc]. intro Absent. unfold Scoped.neqb.
+      destruct (name_eq _ _) as [Same|_].
+      - apply (f_equal original_name) in Same. rewrite own_name_keeps_original in Same.
+        exfalso. apply Absent. now left.
+      - apply IH. tauto.
     Qed.
 
     Lemma assoc_vacant_frame source name names scope :
       Scoped.assoc name_eq (VacantName name)
-        (map (fun entry => (PrivateName source entry, scope)) names) = None.
+        (map (fun entry => (own_name source entry, scope)) names) = None.
     Proof.
       induction names as [|key rest IH]; [reflexivity|].
       cbn [map Scoped.assoc]. unfold Scoped.neqb.
-      destruct (name_eq (VacantName name) (PrivateName source key)); [discriminate|exact IH].
+      destruct (name_eq _ _) as [Same|_]; [|exact IH].
+      unfold own_name in Same.
+      now destruct (has_export source key), (has_private source key).
     Qed.
 
     Lemma assoc_vacant_environment name frames :
@@ -179,16 +225,17 @@ Section LexicalRank.
       now destruct (has_private provider name).
     Qed.
 
-    Lemma nearest_private_scope name frames provider scope :
+    Lemma nearest_provider_scope name frames provider scope :
       nearest_frame name frames = Some (provider, scope) ->
-      Scoped.assoc name_eq (PrivateName provider name) (rekey_environment frames) = Some scope.
+      Scoped.assoc name_eq (own_name provider name) (rekey_environment frames) = Some scope.
     Proof.
       induction frames as [|[origin current_scope] rest IH]; [discriminate|].
       cbn [nearest_frame find fst rekey_environment flat_map].
-      rewrite assoc_append, assoc_private_frame.
-      destruct (has_private origin name).
-      - intros [= <- <-]. destruct (C_eq_dec origin origin); congruence.
-      - destruct (C_eq_dec provider origin); apply IH.
+      rewrite assoc_append. destruct (has_private origin name) eqn:Private.
+      - intros [= <- <-]. now rewrite assoc_own_frame, Private.
+      - rewrite assoc_no_original_name; [apply IH|].
+        rewrite own_name_keeps_original. intro Here.
+        apply name_membership in Here. congruence.
     Qed.
 
     Theorem rekey_environment_preserves_local_lookup name frames :
@@ -197,7 +244,7 @@ Section LexicalRank.
     Proof.
       unfold local_name. rewrite nearest_owner_projection, nearest_source_scope.
       destruct (nearest_frame name frames) as [[provider scope]|] eqn:Nearest.
-      - now apply nearest_private_scope.
+      - now apply nearest_provider_scope.
       - apply assoc_vacant_environment.
     Qed.
 
@@ -213,13 +260,29 @@ Section LexicalRank.
       intros Source Renamed. cbn [Scoped.dkey rekey_dependency].
       unfold Scoped.assoc_or. now rewrite Source, Renamed, rekey_environment_preserves_local_lookup.
     Qed.
+    (** The ancestor's exported provision and the local dependency name the
+        same physical key, regardless of the global selection. *)
+    Theorem rekeyed_exported_ancestor_is_the_local_key {Clone : Type}
+        name frames provider scope (renamed : @Scoped.XC Name Clone) :
+      nearest_frame name frames = Some (provider, scope) ->
+      In name (exports provider) ->
+      Scoped.env renamed = rekey_environment frames ->
+      Scoped.dkey name_eq renamed (rekey_dependency (map fst frames) (Scoped.Local name)) =
+        (scope, PublicName name).
+    Proof.
+      intros Nearest Export Environment. cbn [rekey_dependency Scoped.dkey].
+      unfold Scoped.assoc_or. rewrite Environment, rekey_environment_preserves_local_lookup,
+        nearest_source_scope, Nearest. cbn [option_map snd].
+      unfold local_name. rewrite nearest_owner_projection, Nearest. cbn [option_map fst].
+      now rewrite exported_own_name.
+    Qed.
   End Environment.
 
   Section Ranks.
-    Context (rank : C -> nat).
-    Hypothesis increases : forall a b, LexicalAbove a b -> rank a < rank b.
+    Context (rank : C -> nat) (roots : C -> Prop).
+    Hypothesis increases : forall a b, LexicalAbove roots a b -> rank a < rank b.
 
-    Lemma ancestor_rank roots source ancestry provider :
+    Lemma ancestor_rank source ancestry provider :
       ContextOf roots source ancestry -> In provider ancestry -> rank provider < rank source.
     Proof.
       intros Valid. induction Valid as [source _|parent source tail Valid IH Spawn].
@@ -228,22 +291,19 @@ Section LexicalRank.
         eapply Nat.lt_trans; [now apply IH|apply increases; now left].
     Qed.
 
-    Theorem context_depth_is_bounded roots source ancestry :
+    Theorem context_depth_is_bounded source ancestry :
       ContextOf roots source ancestry -> length ancestry <= rank source.
     Proof.
       induction 1 as [source _|parent source tail Valid IH Spawn]; [apply Nat.le_0_l|].
       pose proof (increases parent source (or_introl Spawn)). cbn [length]. lia.
     Qed.
 
-    Context {Clone : Type} (roots : C -> Prop).
+    Context {Clone : Type}.
     Context (source : Clone -> C) (ancestry : Clone -> list C).
     Context (child : Clone -> C -> Clone) (slot : Clone -> nat).
     Hypothesis valid_contexts : forall clone, ContextOf roots (source clone) (ancestry clone).
     Hypothesis child_source : forall a b,
       creates (source a) b -> source (child a b) = b.
-
-    Definition own_name c name : Name :=
-      if has_private c name then PrivateName c name else PublicName name.
 
     Definition operation_name a name : Name :=
       match find (fun dep => Scoped.neqb N_eq_dec (Scoped.dname dep) name) (deps (source a)) with
@@ -289,10 +349,17 @@ Section LexicalRank.
         end.
     Qed.
 
+    Lemma rekey_program_preserves_source_spawns a program b :
+      SpawnIn Σ b program -> SpawnIn Σ (child a b) (rekey_program a program).
+    Proof.
+      induction 1; cbn [rekey_program];
+        eauto using spi_op, spi_prov, spi_here, spi_spawn.
+    Qed.
+
     Definition rekey_table a : @Scoped.XComponent Name Σ Clone :=
       @Scoped.mkX Name Σ Clone
         (map (rekey_dependency (ancestry a)) (deps (source a)))
-        (map (PrivateName (source a)) (privs (source a)))
+        (map (own_name (source a)) (privs (source a)))
         (map PublicName (exports (source a)))
         (fun name => match name with PublicName original => Scoped.xprio Σ (source_table (source a)) original
                                     | _ => 0 end)
@@ -319,15 +386,12 @@ Section LexicalRank.
           + exact IH.
       Qed.
 
-      Definition original_name (name : Name) : N :=
-        match name with PublicName y | PrivateName _ y | VacantName y => y end.
-
       Lemma rekey_dependency_keeps_name path dep :
         original_name (Scoped.dname (rekey_dependency path dep)) = Scoped.dname dep.
       Proof.
         destruct dep as [name|name]; [|reflexivity].
         unfold rekey_dependency, local_name.
-        now destruct (nearest_private name path).
+        destruct (nearest_private name path); [apply own_name_keeps_original|reflexivity].
       Qed.
 
       Lemma operation_name_keeps_name a name :
@@ -339,7 +403,7 @@ Section LexicalRank.
         - rewrite rekey_dependency_keeps_name.
           apply find_some in Found as [_ Equal]. unfold Scoped.neqb in Equal.
           now destruct (N_eq_dec (Scoped.dname dep) name).
-        - unfold own_name. now destruct (has_private (source a) name).
+        - apply own_name_keeps_original.
       Qed.
 
       Lemma find_keeps_first_named_dependency path (dependencies : list (@Scoped.Dep N)) name renamed :
@@ -399,6 +463,180 @@ Section LexicalRank.
         - apply operation_name_keeps_name.
         - intros dep Found. unfold operation_name. now rewrite Found.
       Qed.
+
+      Lemma public_name_eqb name other :
+        Scoped.neqb name_eq (PublicName name) (PublicName other) =
+        Scoped.neqb N_eq_dec name other.
+      Proof.
+        unfold Scoped.neqb.
+        destruct (N_eq_dec name other) as [->|Different].
+        - now destruct (name_eq (PublicName other) (PublicName other)).
+        - destruct (name_eq (PublicName name) (PublicName other)); congruence.
+      Qed.
+
+      Lemma rekey_exports_keep_membership name declared :
+        Scoped.nmem name_eq (PublicName name) (map PublicName declared) =
+        Scoped.nmem N_eq_dec name declared.
+      Proof.
+        unfold Scoped.nmem. induction declared as [|n rest IH]; [reflexivity|].
+        cbn [map existsb]. now rewrite public_name_eqb, IH.
+      Qed.
+
+      Local Abbreviation SourceState := (@State (@Scoped.Key N) Σ (@Scoped.XC N C)).
+      Local Abbreviation RenamedState := (@State (@Scoped.Key Name) Σ (@Scoped.XC Name Clone)).
+
+      (** Candidate correspondence needs the same enumerated fiber IDs and
+          corresponding visible binding IDs at their actual scopes. This is
+          a condition on a pair of states, not a reachability assumption. *)
+      Definition rekey_visible_providers (original : SourceState) (renamed : RenamedState) : Prop :=
+        next Σ renamed = next Σ original /\
+        forall id, match fibers Σ original id, fibers Σ renamed id with
+        | Some old, Some new =>
+            let oldc := comp Σ old in
+            let newc := comp Σ new in
+            source (Scoped.base newc) = Scoped.base oldc /\
+            Scoped.scope newc = Scoped.scope oldc /\
+            forall name,
+              visible Σ renamed (Scoped.scope newc, own_name (Scoped.base oldc) name) =
+              visible Σ original (Scoped.scope oldc, name)
+        | None, None => True
+        | _, _ => False
+        end.
+
+      Theorem rekey_candidate_keeps_scope_and_priority original renamed name id :
+        rekey_visible_providers original renamed ->
+        Scoped.candidate name_eq Σ rekey_table renamed (PublicName name) id =
+        Scoped.candidate N_eq_dec Σ source_table original name id.
+      Proof.
+        intros [_ Related]. specialize (Related id).
+        unfold Scoped.candidate.
+        destruct (fibers Σ original id), (fibers Σ renamed id);
+          try contradiction; [|reflexivity].
+        destruct Related as (Origin & Scope & Bindings).
+        cbn [rekey_table Scoped.xexports Scoped.xprio].
+        rewrite rekey_exports_keep_membership, Origin.
+        destruct (has_export (Scoped.base (comp Σ f)) name) eqn:Export; [|reflexivity].
+        specialize (Bindings name).
+        rewrite exported_own_name in Bindings by now apply name_membership.
+        now rewrite Bindings, Scope.
+      Qed.
+
+      Theorem rekey_candidates_keep_selection original renamed name :
+        rekey_visible_providers original renamed ->
+        Scoped.candidates name_eq Σ rekey_table renamed (PublicName name) =
+          Scoped.candidates N_eq_dec Σ source_table original name /\
+        Scoped.select name_eq Σ rekey_table renamed (PublicName name) =
+          Scoped.select N_eq_dec Σ source_table original name /\
+        Scoped.tied name_eq Σ rekey_table renamed (PublicName name) =
+          Scoped.tied N_eq_dec Σ source_table original name.
+      Proof.
+        intro Related.
+        assert (Candidates :
+          Scoped.candidates name_eq Σ rekey_table renamed (PublicName name) =
+            Scoped.candidates N_eq_dec Σ source_table original name).
+        { unfold Scoped.candidates, names. rewrite (proj1 Related).
+          induction (seq 0 (next Σ original)) as [|id rest IH]; [reflexivity|].
+          cbn [Scoped.omap].
+          rewrite (rekey_candidate_keeps_scope_and_priority _ _ name id Related).
+          now destruct (Scoped.candidate N_eq_dec Σ source_table original name id); rewrite IH. }
+        split; [exact Candidates|]. split; unfold Scoped.select, Scoped.tied; now rewrite Candidates.
+      Qed.
+
+      Lemma rekey_globals_are_public a :
+        Scoped.globals Σ rekey_table a = map PublicName (Scoped.globals Σ source_table (source a)).
+      Proof.
+        unfold Scoped.globals. cbn [rekey_table Scoped.xdeps].
+        induction (deps (source a)) as [|[name|name] rest IH]; [reflexivity| |];
+          cbn [map Scoped.omap rekey_dependency]; now rewrite IH.
+      Qed.
+
+      Theorem rekey_choice_keeps_global_selection original renamed a :
+        rekey_visible_providers original renamed ->
+        Scoped.choose name_eq Σ rekey_table renamed a =
+        rekey_selection (Scoped.choose N_eq_dec Σ source_table original (source a)).
+      Proof.
+        intro Related. unfold Scoped.choose, rekey_selection.
+        rewrite rekey_globals_are_public, !map_map. apply map_ext. intro name.
+        cbn. now rewrite (proj1 (proj2 (rekey_candidates_keep_selection _ _ name Related))).
+      Qed.
+
+      Lemma rekey_inherit_keeps_global_selection a
+          (original : @Scoped.XC N C) (renamed : @Scoped.XC Name Clone) :
+        Scoped.sel renamed = rekey_selection (Scoped.sel original) ->
+        Scoped.inherit name_eq Σ rekey_table renamed a =
+        rekey_selection (Scoped.inherit N_eq_dec Σ source_table original (source a)).
+      Proof.
+        intro Selection. unfold Scoped.inherit, rekey_selection.
+        rewrite rekey_globals_are_public, !map_map. apply map_ext. intro name.
+        unfold Scoped.assoc_or. now rewrite Selection, rekey_selection_keeps_global_lookup.
+      Qed.
+
+      (** The actual child constructor extends the lexical environment with
+          one scope and inherits the remapped global selection. The caller
+          supplies the same source child and a related parent context. *)
+      Theorem rekey_child_keeps_scope_and_environments a segment frames
+          (original : @Scoped.XC N C) (renamed : @Scoped.XC Name Clone) :
+        source (Scoped.base renamed) = Scoped.base original ->
+        Scoped.scope renamed = Scoped.scope original ->
+        Scoped.env original = source_environment frames ->
+        Scoped.env renamed = rekey_environment frames ->
+        Scoped.sel renamed = rekey_selection (Scoped.sel original) ->
+        let old := Scoped.child N_eq_dec Σ source_table original segment (source a) in
+        let new := Scoped.child name_eq Σ rekey_table renamed segment a in
+        Scoped.scope new = Scoped.scope old /\
+        Scoped.env old = source_environment ((Scoped.base original, Scoped.scope original) :: frames) /\
+        Scoped.env new = rekey_environment ((Scoped.base original, Scoped.scope original) :: frames) /\
+        Scoped.sel new = rekey_selection (Scoped.sel old).
+      Proof.
+        intros Base Scope OldEnv NewEnv Selection. cbn [Scoped.child Scoped.scope Scoped.env Scoped.sel].
+        split; [now rewrite Scope|]. split.
+        - unfold Scoped.child_env. now rewrite OldEnv.
+        - split.
+          + unfold Scoped.child_env. cbn [rekey_table Scoped.xprivs].
+            now rewrite NewEnv, map_map, Base, Scope.
+          + now apply rekey_inherit_keeps_global_selection.
+      Qed.
+
+      (** A ready provision of an exported source name writes the exact
+          public key at its existing scope. This is one real [LStep],
+          with one allocation and an unchanged binding at every other key. *)
+      Theorem rekeyed_export_provision_writes_one_binding
+          (s : RenamedState) id f name store rest spawn_index acc w :
+        fibers Σ s id = Some f ->
+        let x := comp Σ f in let a := Scoped.base x in
+        let key := (Scoped.scope x, PublicName name) in
+        In name (exports (source a)) ->
+        life Σ f = Loading Σ
+          (Scoped.lift name_eq Σ rekey_table x spawn_index
+            (rekey_program a (PProvide name store rest))) acc w ->
+        Scoped.fresh name_eq Σ rekey_table s f = true ->
+        binds Σ s key = None ->
+        exists after,
+          Scoped.kstep name_eq Σ rekey_table s (LStep id) = Some after /\
+          next Σ after = S (next Σ s) /\
+          binds Σ after key = Some (mkBinding Σ (next Σ s) id store) /\
+          (forall other, other <> key -> binds Σ after other = binds Σ s other).
+      Proof.
+        intros Found x a key Export Loading Fresh Empty.
+        cbn [rekey_program Scoped.lift] in Loading.
+        fold a in Loading. rewrite (exported_own_name _ _ Export) in Loading.
+        fold key in Loading.
+        assert (Declared : kmem (Scoped.key_eq_dec name_eq)
+          key (provs Σ (Scoped.prog' name_eq Σ rekey_table x)) = true).
+        { unfold kmem. apply existsb_exists. exists key. split.
+          - unfold key. cbn [Scoped.prog' provs]. apply in_map.
+            unfold Scoped.xprovs. apply in_or_app. right.
+            cbn [rekey_table Scoped.xexports]. now apply in_map.
+          - unfold keqb. now destruct (Scoped.key_eq_dec name_eq key key). }
+        unfold Scoped.kstep, Calculus.step. rewrite Found, Fresh, Loading.
+        cbn [may_step load_step]. fold x. rewrite Declared, Empty.
+        eexists. split; [reflexivity|].
+        cbn [set_life set_fiber with_fibers bump log_ini with_binds next binds].
+        split; [reflexivity|]. unfold bupd, keqb.
+        split.
+        - now destruct (Scoped.key_eq_dec name_eq key key).
+        - intros other Different. now destruct (Scoped.key_eq_dec name_eq other key).
+      Qed.
     End Operations.
 
     Lemma rekey_table_spawns_only_source_children a b :
@@ -415,25 +653,78 @@ Section LexicalRank.
         now rewrite child_source by exact Creates.
     Qed.
 
+    Lemma rekey_table_provisions_are_own_names a :
+      Scoped.xprovs Σ rekey_table a =
+      map (own_name (source a)) (Scoped.xprovs Σ source_table (source a)).
+    Proof.
+      unfold Scoped.xprovs. cbn [rekey_table Scoped.xprivs Scoped.xexports].
+      rewrite map_app. f_equal. apply map_ext_in. intros name Export.
+      symmetry. now apply exported_own_name.
+    Qed.
+
+    Lemma rekey_program_preserves_all_done_provision a name program :
+      AllDoneProv Σ name program ->
+      AllDoneProv Σ (own_name (source a) name) (rekey_program a program).
+    Proof. induction 1; cbn [rekey_program]; constructor; auto. Qed.
+
+    Theorem rekey_table_preserves_total_provision :
+      (forall c name, In name (Scoped.xprovs Σ source_table c) ->
+        AllDoneProv Σ name (Scoped.xbody Σ (source_table c))) ->
+      forall a key, In key (Scoped.xprovs Σ rekey_table a) ->
+        AllDoneProv Σ key (Scoped.xbody Σ (rekey_table a)).
+    Proof.
+      intros Total a key Provided. rewrite rekey_table_provisions_are_own_names in Provided.
+      apply in_map_iff in Provided as (name & <- & Here).
+      cbn [rekey_table Scoped.xbody]. now apply rekey_program_preserves_all_done_provision, Total.
+    Qed.
+
+    Lemma rekey_public_use_has_source_edge a dep name :
+      In dep (deps (source a)) ->
+      Scoped.dname (rekey_dependency (ancestry a) dep) = PublicName name ->
+      uses_public_name roots (source a) name.
+    Proof.
+      intros InDeps Name. destruct dep as [local|global].
+      - cbn [rekey_dependency Scoped.dname] in Name. unfold local_name in Name.
+        destruct (nearest_private local (ancestry a)) as [provider|] eqn:Nearest; [|discriminate].
+        pose proof (nearest_private_declares_name _ _ _ Nearest) as [_ Declares].
+        apply name_membership in Declares. unfold own_name in Name.
+        destruct (has_export provider local) eqn:Export;
+          [|rewrite Declares in Name; discriminate].
+        injection Name as ->. right. split; [exact InDeps|].
+        exists (ancestry a), provider. split; [apply valid_contexts|].
+        split; [exact Nearest|now apply name_membership].
+      - injection Name as ->. now left.
+    Qed.
+
+    Lemma rekey_private_use_has_ancestor a dep provider name :
+      Scoped.dname (rekey_dependency (ancestry a) dep) = PrivateName provider name ->
+      In provider (ancestry a).
+    Proof.
+      destruct dep as [local|global]; [|discriminate].
+      cbn [rekey_dependency Scoped.dname]. unfold local_name.
+      destruct (nearest_private local (ancestry a)) as [owner|] eqn:Nearest; [|discriminate].
+      unfold own_name. destruct (has_export owner local), (has_private owner local); try discriminate.
+      injection 1 as <- _. exact (proj1 (nearest_private_declares_name _ _ _ Nearest)).
+    Qed.
+
     Theorem contextual_rank_recovers_kabove a b :
       ScopedTerm.KAbove Σ rekey_table a b -> rank (source a) < rank (source b).
     Proof.
-      intros [(name & Provided & Required)|Spawn].
-      - unfold Scoped.xprovs in Provided.
-        cbn [rekey_table Scoped.xprivs Scoped.xexports] in Provided.
+      intros [(key & Provided & Required)|Spawn].
+      - rewrite rekey_table_provisions_are_own_names in Provided.
+        apply in_map_iff in Provided as (name & <- & Provision).
         cbn [rekey_table Scoped.xdeps] in Required. rewrite map_map in Required.
-        apply in_map_iff in Required as (dep & Key & Requirement).
-        apply in_app_iff in Provided as [Private|Public].
-        + apply in_map_iff in Private as (provided & <- & Priv).
-          destruct dep as [required|global]; cbn [rekey_dependency Scoped.dname] in Key; [|discriminate].
-          unfold local_name in Key.
-          destruct (nearest_private required (ancestry b)) as [provider|] eqn:Nearest; [|discriminate].
-          injection Key as -> _. apply nearest_private_declares_name in Nearest as [Here _].
-          eapply ancestor_rank; [apply valid_contexts|exact Here].
-        + apply in_map_iff in Public as (provided & <- & Export).
-          destruct dep as [required|global]; cbn [rekey_dependency Scoped.dname] in Key.
-          * unfold local_name in Key. now destruct (nearest_private required (ancestry b)).
-          * injection Key as <-. apply increases; right. now exists global.
+        apply in_map_iff in Required as (dep & Match & Requirement).
+        unfold own_name in Match.
+        destruct (has_export (source a) name) eqn:Export.
+        + apply increases. right. exists name. split; [now apply name_membership|].
+          eapply rekey_public_use_has_source_edge; eassumption.
+        + assert (Private : has_private (source a) name = true).
+          { unfold Scoped.xprovs in Provision. apply in_app_iff in Provision as [Private|Public].
+            - now apply name_membership.
+            - apply name_membership in Public. congruence. }
+          rewrite Private in Match.
+          eapply ancestor_rank; [apply valid_contexts|exact (rekey_private_use_has_ancestor b dep (source a) name Match)].
       - apply increases; left. now apply rekey_table_spawns_only_source_children in Spawn.
     Qed.
 
@@ -468,8 +759,17 @@ End LexicalRank.
 
 Print Assumptions rekey_environment_preserves_local_lookup.
 Print Assumptions rekey_local_dependency_keeps_scope.
+Print Assumptions rekeyed_exported_ancestor_is_the_local_key.
 Print Assumptions rekey_program_keeps_bound.
+Print Assumptions rekey_program_preserves_source_spawns.
 Print Assumptions rekey_operation_keeps_scope.
+Print Assumptions rekey_table_provisions_are_own_names.
+Print Assumptions rekey_table_preserves_total_provision.
+Print Assumptions rekey_candidate_keeps_scope_and_priority.
+Print Assumptions rekey_candidates_keep_selection.
+Print Assumptions rekey_choice_keeps_global_selection.
+Print Assumptions rekey_child_keeps_scope_and_environments.
+Print Assumptions rekeyed_export_provision_writes_one_binding.
 Print Assumptions contextual_rank_recovers_kabove.
 
 Print Assumptions contextual_clones_terminate.

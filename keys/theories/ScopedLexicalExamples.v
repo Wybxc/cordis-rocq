@@ -69,7 +69,7 @@ Module LexicalExamples.
       same_component ancestry child_component same_component.
 
     Lemma lexical_rank_suffices a b :
-      LexicalAbove Σ source_table a b -> branch_rank a < branch_rank b.
+      LexicalAbove Nat.eq_dec Σ source_table root_component a b -> branch_rank a < branch_rank b.
     Proof.
       intros [[Spawn|Reaction]|(name & Export & _)].
       - destruct a as [|[|[|[|a]]]]; cbn [source_table component xbody put] in Spawn;
@@ -96,8 +96,8 @@ Module LexicalExamples.
       (forall c, branch_rank c <= 1).
     Proof.
       split.
-      - exact (contextual_rank_recovers_kabove Nat.eq_dec Σ source_table branch_rank lexical_rank_suffices
-                 root_component same_component ancestry child_component same_component branch_contexts
+      - exact (contextual_rank_recovers_kabove Nat.eq_dec Σ source_table branch_rank root_component lexical_rank_suffices
+                  same_component ancestry child_component same_component branch_contexts
                  (fun _ _ _ => eq_refl)).
       - intros c. unfold branch_rank. destruct (c <? 2); lia.
     Qed.
@@ -153,6 +153,157 @@ Module LexicalExamples.
                            (([Scoped.Rt 0], PrivateName 0 12), 2)])).
     Proof. vm_compute. split; reflexivity. Qed.
   End Shadowing.
+
+  Section PrivateAndExported.
+    Definition exported deps privs names priority body slot : @Scoped.XComponent nat Σ nat :=
+      @Scoped.mkX nat Σ nat deps privs names (fun _ => priority) body [] slot.
+
+    Definition overlap_table c :=
+      match c with
+      | 0 => exported [] [11; 12] [11] 5
+               (put_value 11 101 (put_value 12 301 (PSpawn 2 PDone))) 0
+      | 1 => exported [] [] [11] 9 (put_value 11 202 PDone) 1
+      | 2 => component [Scoped.Local 11] [] (expect_value 11 101 PDone) 2
+      | 3 => component [Scoped.Global 11] [] (expect_value 11 202 PDone) 3
+      | _ => component [] [] PDone c
+      end.
+
+    Definition overlap_roots c := c <> 2.
+    Definition overlap_ancestry c := match c with 2 => [0] | _ => [] end.
+    Definition overlap_rekeyed := rekey_table Nat.eq_dec Σ overlap_table
+      same_component overlap_ancestry child_component same_component.
+
+    Definition original_provider_word : list (@Calculus.Label nat) :=
+      [OInsert 0; LBegin 0; LStep 0; LStep 0; LStep 0; LStep 0].
+
+    Definition overlap_word : list (@Calculus.Label nat) :=
+      original_provider_word ++
+      [OInsert 1; LBegin 4; LStep 4; LStep 4;
+       LBegin 3; LStep 3; LStep 3;
+       OInsert 3; LBegin 7; LStep 7; LStep 7].
+
+    Definition overlap_source_run :=
+      @Scoped.krun nat Nat.eq_dec Σ nat overlap_table initial overlap_word.
+    Definition overlap_rekeyed_run :=
+      @Scoped.krun (LexicalName nat nat) name_eq Σ nat overlap_rekeyed initial overlap_word.
+    Definition original_provider_run :=
+      @Scoped.krun (LexicalName nat nat) name_eq Σ nat overlap_rekeyed initial original_provider_word.
+
+    Definition binding_id {M : Type} (state : @State (@Scoped.Key M) Σ (@Scoped.XC M nat))
+        (s : Scoped.Scope) (name : M) :=
+      option_map (fun b => (owner Σ b, pid Σ b)) (binds Σ state (s, name)).
+
+    Definition provided_ids {M : Type} (state : @State (@Scoped.Key M) Σ (@Scoped.XC M nat)) id :=
+      option_map (fun f => Scoped.omap (fun u =>
+        match u with UProv _ _ p => Some p | _ => None end) (acc_of Σ (life Σ f)))
+        (fibers Σ state id).
+
+    Theorem overlapping_export_is_one_physical_provision :
+      option_map (fun s =>
+        (binding_id s [Scoped.Rt 0] (PublicName 11),
+         binding_id s [Scoped.Rt 0] (PrivateName 0 11),
+         binding_id s [Scoped.Rt 0] (PrivateName 0 12),
+         provided_ids s 0)) original_provider_run =
+      Some (Some (0, 1), None, Some (0, 2), Some [2; 1]).
+    Proof. vm_compute. reflexivity. Qed.
+
+    Theorem local_uses_ancestor_and_global_uses_higher_exporter :
+      option_map (fun s => (capture s 3, capture s 7,
+        Scoped.candidate Nat.eq_dec Σ overlap_table s 11 0,
+        Scoped.select Nat.eq_dec Σ overlap_table s 11)) overlap_source_run =
+      Some (Some (true, [(([Scoped.Rt 0], 11), 1)]),
+            Some (true, [(([Scoped.Rt 1], 11), 5)]), Some ([Scoped.Rt 0], 5), Some [Scoped.Rt 1]) /\
+      option_map (fun s => (capture s 3, capture s 7,
+        Scoped.candidate name_eq Σ overlap_rekeyed s (PublicName 11) 0,
+        Scoped.select name_eq Σ overlap_rekeyed s (PublicName 11))) overlap_rekeyed_run =
+      Some (Some (true, [(([Scoped.Rt 0], PublicName 11), 1)]),
+            Some (true, [(([Scoped.Rt 1], PublicName 11), 5)]), Some ([Scoped.Rt 0], 5), Some [Scoped.Rt 1]).
+    Proof. split; vm_compute; reflexivity. Qed.
+
+    Theorem private_only_provider_does_not_create_public_candidate :
+      xexports Σ (overlap_rekeyed 0) = [PublicName 11] /\
+      option_map (fun s => (binding_id s [Scoped.Rt 0] (PrivateName 0 12),
+        binding_id s [Scoped.Rt 0] (PublicName 12),
+        Scoped.candidate name_eq Σ overlap_rekeyed s (PublicName 12) 0,
+        Scoped.select name_eq Σ overlap_rekeyed s (PublicName 12))) original_provider_run =
+      Some (Some (0, 2), None, None, None).
+    Proof. split; vm_compute; reflexivity. Qed.
+
+    Lemma overlap_contexts c : ContextOf Σ overlap_table overlap_roots c (overlap_ancestry c).
+    Proof.
+      destruct c as [|[|[|c]]]; cbn [overlap_ancestry].
+      - apply RootContext. unfold overlap_roots. lia.
+      - apply RootContext. unfold overlap_roots. lia.
+      - apply ChildContext.
+        + apply RootContext. unfold overlap_roots. lia.
+        + left. apply spi_prov, spi_prov, spi_here.
+      - apply RootContext. unfold overlap_roots. lia.
+    Qed.
+
+    Theorem higher_exporter_constrains_an_exported_local_use :
+      LexicalAbove Nat.eq_dec Σ overlap_table overlap_roots 1 2.
+    Proof.
+      right. exists 11. split; [now left|]. right. split; [now left|].
+      exists [0], 0. split; [exact (overlap_contexts 2)|].
+      split; [reflexivity|now left].
+    Qed.
+
+    Lemma value_check_does_not_spawn name expected chosen :
+      ~ SpawnIn Σ chosen (expect_value name expected PDone).
+    Proof.
+      intro Spawn. unfold expect_value in Spawn. inversion Spawn; subst.
+      match goal with
+      | Here : SpawnIn _ _ (match ?out with _ => _ end) |- _ =>
+          destruct out as [value|]; [destruct (value =? expected)|]; inversion Here
+      end.
+    Qed.
+
+    Lemma overlap_spawn_is_the_lexical_child a b :
+      SpawnIn Σ b (xbody Σ (overlap_table a)) -> a = 0 /\ b = 2.
+    Proof.
+      intro Spawn.
+      destruct a as [|[|[|[|a]]]]; cbn [overlap_table exported component xbody put_value] in Spawn.
+      - unfold put_value in Spawn.
+        repeat match goal with
+        | Here : SpawnIn _ _ (PProvide _ _ _) |- _ => inversion Here; subst; clear Here
+        | Here : SpawnIn _ _ (PSpawn _ _) |- _ => inversion Here; subst; clear Here
+        | Here : SpawnIn _ _ PDone |- _ => inversion Here
+        end.
+        now split.
+      - unfold put_value in Spawn. inversion Spawn; subst.
+        match goal with Here : SpawnIn _ _ PDone |- _ => inversion Here end.
+      - exfalso. exact (value_check_does_not_spawn _ _ _ Spawn).
+      - exfalso. exact (value_check_does_not_spawn _ _ _ Spawn).
+      - inversion Spawn.
+    Qed.
+
+    Lemma overlap_rank_is_strict a b :
+      LexicalAbove Nat.eq_dec Σ overlap_table overlap_roots a b -> branch_rank a < branch_rank b.
+    Proof.
+      intros [[Spawn|Reaction]|(name & Export & Use)].
+      - destruct (overlap_spawn_is_the_lexical_child _ _ Spawn) as [-> ->]. vm_compute. lia.
+      - destruct a as [|[|[|[|a]]]]; inversion Reaction.
+      - assert (Provider : a < 2).
+        { destruct a as [|[|[|[|a]]]]; try lia; inversion Export. }
+        assert (Consumer : 2 <= b).
+        { destruct b as [|[|b]]; try lia; destruct Use as [Global|[Local _]]; inversion Global || inversion Local. }
+        unfold branch_rank.
+        assert (First : (a <? 2) = true) by now apply Nat.ltb_lt.
+        assert (Second : (b <? 2) = false) by now apply Nat.ltb_ge.
+        rewrite First, Second. lia.
+    Qed.
+
+    Theorem overlapping_table_has_a_bounded_upstream_rank :
+      (forall a b, ScopedTerm.KAbove Σ overlap_rekeyed a b -> branch_rank a < branch_rank b) /\
+      (forall c, branch_rank c <= 1).
+    Proof.
+      split.
+      - exact (contextual_rank_recovers_kabove Nat.eq_dec Σ overlap_table branch_rank
+          overlap_roots overlap_rank_is_strict same_component overlap_ancestry child_component
+          same_component overlap_contexts (fun _ _ _ => eq_refl)).
+      - intro c. unfold branch_rank. destruct (c <? 2); lia.
+    Qed.
+  End PrivateAndExported.
 End LexicalExamples.
 
 Print Assumptions LexicalExamples.children_capture_disjoint_ancestors.
@@ -160,3 +311,9 @@ Print Assumptions LexicalExamples.unqualified_rank_is_impossible.
 Print Assumptions LexicalExamples.rekeyed_branches_have_a_bounded_upstream_rank.
 Print Assumptions LexicalExamples.rekeyed_children_keep_provider_scopes_and_tokens.
 Print Assumptions LexicalExamples.rekeying_preserves_near_and_far_captures.
+
+Print Assumptions LexicalExamples.overlapping_export_is_one_physical_provision.
+Print Assumptions LexicalExamples.local_uses_ancestor_and_global_uses_higher_exporter.
+Print Assumptions LexicalExamples.private_only_provider_does_not_create_public_candidate.
+Print Assumptions LexicalExamples.higher_exporter_constrains_an_exported_local_use.
+Print Assumptions LexicalExamples.overlapping_table_has_a_bounded_upstream_rank.
