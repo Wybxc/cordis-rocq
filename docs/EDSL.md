@@ -616,7 +616,11 @@ dispose 属主即结束 agent,`tools.get(name, agent)` 看 agent 作用域里的
 515–566);"停用插件"那一行就是它漏掉的方向。windows-mcp 还会在启用时对已有的 agent 补上限制(经
 `agents.list()`);EDSL 的反应只回应事件,这一点要另加一个"对已有实例"的入口,还没有做。
 
-还没有做的:rt.js 对拍接 `Intersect.v`;作用域只有 dsh 的 `agent` 一个,端口只有 `restrict`(`agent.ctx.plugin`
+**对拍(同日)。** rt.js 的带作用域的反应已与 `Ext/Intersect.v` 逐步对拍(difftest/README.md "rt.js 对拍"末段):
+`ExtractRt.v` 抽取带处理器族的组件表与 `I-React`(放在 `ViewFail` 的 `vstep` 下),驱动的脚本多了 `emit e`。
+长度 4 的 182 856 次运行全部一致;反应子 fiber 不依赖作用域键、或去掉守卫 `held`,都会被查出。
+
+还没有做的:~~rt.js 对拍接 `Intersect.v`~~(已做,见上);作用域只有 dsh 的 `agent` 一个,端口只有 `restrict`(`agent.ctx.plugin`
 之类挂子插件的还没有);"对已有实例补做"的入口。
 
 ## 11. 待定问题
@@ -642,7 +646,7 @@ dispose 属主即结束 agent,`tools.get(name, agent)` 看 agent 作用域里的
 | **外部读取 `EExt`**(`Async.v`、`AsyncKind.v`) | 没有 | 签名加 `ext/r`;分析器对任意世界检查有界与完整提供(`ebounded_unfold`、`eadp_unfold`);失败报告区分外部拒绝、程序失败、操作失败 |
 | **键卫生**(keys/,K1–K3):提供的键默认只给子树,显式导出;私有键按实例区分;导出名有多个提供者时冲突是确定的值 | 键是全局名字;安装时同时提供即抛错,`provide` 冲突即 `EConflict` 失败 | 签名区分私有与导出、`Local` 与 `Global` 依赖;链接期检查改为按作用域;垫片实现名字解析与 `X-Divert`/`X-Leave` 的改绑 |
 | **贡献键**(CONTRIB.md,E6a–E6d):贡献带宿主填写的标记;私有名按 `(tag, name)` 区分,公开名冲突是确定的值;中间件链按规范次序 | `put` 往无标记的多重集里加;次序与冲突由 view 自己处理 | `put` 由垫片打标记;区分私有名与公开名;链式贡献按 `chain_perm` 的规范次序。谓词贡献(6.2 第 3 条)放进推导函数 |
-| **带参数的反应**(`Ext/Intersect.v`) | **已完成**(10.9):`on` 带作用域时按事件载荷实例化,子 fiber 依赖作用域实例的条目键 | rt.js 对拍还没有接 `Intersect.v` 的规则(要从 `Ext/Intersect.v` 抽取 `istep`,用例里加带载荷的事件) |
+| **带参数的反应**(`Ext/Intersect.v`) | **已完成**(10.9):`on` 带作用域时按事件载荷实例化,子 fiber 依赖作用域实例的条目键;rt.js 已与 `Intersect.v` 对拍(长度 4 全部一致) | Cordis 一侧的 difftest 还没有带载荷的事件 |
 
 垫片的改动应当先于签名的改动做,这样上表每一行的改动都有对照物可测。`rt.js` 与抽取的 `step` 的对拍已经有了
 (第 8 节),它找到并修掉了一处守卫的 bug:`_undo` 原先只在撤到 provide 那一项时才等依赖者,演算的 `held`

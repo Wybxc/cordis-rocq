@@ -7,6 +7,8 @@ val snd : ('a1 * 'a2) -> 'a2
 
 val app : 'a1 list -> 'a1 list -> 'a1 list
 
+val add : int -> int -> int
+
 module Nat :
  sig
  end
@@ -207,6 +209,14 @@ val lrun :
 
 val listeners : ('a1 -> 'a1 -> bool) -> service
 
+type ('k, 'c, 'e) iComponent = { ideps : 'k list; iprovs : 'k list;
+                                 ibody : ('k, 'c) prog;
+                                 ireacts : ('e -> 'c) list }
+
+val progE :
+  service -> ('a2 -> ('a1, 'a2, 'a3) iComponent) -> 'a3 option -> 'a2 ->
+  ('a1, 'a2) component
+
 type ('k, 'c) vState = { vcore : ('k, 'c) state;
                          fview : (int -> 'k view option) }
 
@@ -260,6 +270,14 @@ val ldone : lProg
 val lfail : lProg
 
 val lcomp : int list -> int list -> lProg -> lComp
+
+type lIComp = (int, int, int) iComponent
+
+val licomp : int list -> int list -> lProg -> int list -> lIComp
+
+val lprogN : (int -> lIComp) -> int -> lComp
+
+val lreact : (int -> lIComp) -> lState -> int -> int -> int -> lState option
 
 val lbinding : lCore -> int -> (int * int list) option
 

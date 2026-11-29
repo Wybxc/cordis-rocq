@@ -1,7 +1,7 @@
 // 汇总 rt 对拍的结果: 按分歧种类与细节 (去掉编号) 归组, 每组给出脚本最短的见证和它到分歧为止的事件.
 // 用法: node summarize.mjs <rt.txt> <trace.txt> <最大脚本长度>
 import fs from 'node:fs'
-import { cases, describe } from '../cordis/gen.mjs'
+const { cases, describe } = await import(process.env.RT_LIB === 'intersect' ? './gen-intersect.mjs' : '../cordis/gen.mjs')
 
 const [resFile, traceFile, maxLen] = process.argv.slice(2)
 const res = fs.readFileSync(resFile, 'utf8').trim().split('\n')
