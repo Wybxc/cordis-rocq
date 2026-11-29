@@ -1,5 +1,5 @@
 // 用法 (WSL, 仓库根目录下): node --no-warnings --import ./checker/register.mjs edsl/test/whale.mjs
-// dsh-whale-widget 的 EDSL 改写 (edsl/dsh/whale) 在真实的 Cordis 上, 宿主服务是桩:
+// dsh-whale-widget 的 EDSL 改写 (edsl/racket/dsh.rkt 生成, edsl/dsh/whale 装) 在真实的 Cordis 上, 宿主服务是桩:
 // webServer 按 dsh 的语义 (重名抛错, 登记返回裸 disposer), credentials, connection 只给出形状.
 // 原插件从 $PLUGINS_ROOT/dsh-whale-widget/0.4.2/package 读 (或 $WHALE_ORIG).
 // 检查 checker 对原插件报的两类问题在改写里都没有: A 类 (路由中途撞名后泄漏), B 类 (dns 解析序不恢复).
@@ -17,7 +17,15 @@ const out = console.log
 for (const level of ['log', 'info', 'warn', 'error', 'debug']) console[level] = () => {}
 
 const dnsBefore = dns.getDefaultResultOrder()
-const W = await import('../dsh/whale/index.mjs')
+const W = await import('../dsh/whale/index.mjs') // 前端生成的 out/racket/dsh.js 经 toCordis
+// 期望: 原插件登记的 26 条路由 (按登记次序) 与 5 个监听器 (root 上 1 个, 回调里 4 个)
+const PATHS = [
+  'image.png', 'rua.gif', 'balance.json', 'last-turn.json', 'size.json', 'wait.json', 'about.json',
+  'update-check.json', 'usage-records.json', 'balance-adjustments.json', 'usage-settings.json',
+  'api-models.json', 'roles.json', 'role-pin.json', 'role-delete.json', 'role-image.png', 'audio.json',
+  'audio-fragment', 'audio-fragment.wav', 'sound/press.mp3', 'sound/release.mp3', 'bubble.json',
+  'bubble-imgs.json', 'bubble-img-upload.json', 'bubble-img.png', 'widget.js',
+].map((p) => '/dsh-whale/' + p)
 
 const turn = () => new Promise((r) => setImmediate(r))
 const STATES = ['PENDING', 'LOADING', 'ACTIVE', 'FAILED', 'DISPOSED', 'UNLOADING']
@@ -74,7 +82,7 @@ async function get(ws, p) {
 
 let checks = 0
 async function check(name, f) { await f(); checks++; out(`ok - ${name}`) }
-const EVENTS = [...W.ROOT_EVENTS, ...W.EVENTS]
+const EVENTS = ['webserver/index-inject', 'subagent/start', 'subagent/end', 'session/event', 'session/disposed']
 
 {
   const h = host()
@@ -82,7 +90,7 @@ const EVENTS = [...W.ROOT_EVENTS, ...W.EVENTS]
   await h.settle()
   await check('装上: 26 条路由, 1 个 tapIndex, 5 个监听器, dns 解析序 ipv4first', () => {
     assert.strictEqual(STATES[whale.state], 'ACTIVE')
-    assert.deepStrictEqual(h.whaleRoutes(), W.PATHS)
+    assert.deepStrictEqual(h.whaleRoutes(), PATHS)
     assert.strictEqual(h.ws.taps.size, 1)
     assert.deepStrictEqual(EVENTS.map(h.listeners), [1, 1, 1, 1, 1])
     assert.strictEqual(dns.getDefaultResultOrder(), 'ipv4first')
@@ -110,7 +118,7 @@ const EVENTS = [...W.ROOT_EVENTS, ...W.EVENTS]
     assert.strictEqual(table.length, 1)
     h.svc.webServer = h.root.plugin(provider('webServer', h.ws))
     await h.settle()
-    assert.deepStrictEqual(h.whaleRoutes(), W.PATHS)
+    assert.deepStrictEqual(h.whaleRoutes(), PATHS)
     assert.deepStrictEqual(EVENTS.map(h.listeners), [1, 1, 1, 1, 1])
     assert.strictEqual((await get(h.ws, '/dsh-whale/widget.js')).status, 200)
   })
@@ -146,7 +154,7 @@ const EVENTS = [...W.ROOT_EVENTS, ...W.EVENTS]
     assert.strictEqual(dns.getDefaultResultOrder(), dnsBefore)
     const again = h.root.plugin(W)
     await h.settle()
-    assert.deepStrictEqual(h.whaleRoutes(), W.PATHS)
+    assert.deepStrictEqual(h.whaleRoutes(), PATHS)
     again.dispose()
     await h.settle()
     assert.deepStrictEqual(h.whaleRoutes(), [])

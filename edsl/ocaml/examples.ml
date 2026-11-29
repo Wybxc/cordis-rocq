@@ -43,8 +43,8 @@ module Make (S : Sym.S) = struct
                    (record [ ("name", field cfg "prefix"); ("prio", int 1);
                              ("exec", js "payload/echo.js" [ field cfg "prefix" ]) ])
                    done_))
-           >> resource "payload/timer.js" [ str "pet" ]
-                (on "agent/created"
+           >> resource "payload/timer.js" [ str "pet" ] (fun _ ->
+                on "agent/created"
                    (fun ev -> put tools (record [ ("restrict", field ev "agent"); ("deny", str "rm") ]) done_)
                    (spawn pet_helper done_)))
         : ([ `Tools ], [ `Config ], _) prog)

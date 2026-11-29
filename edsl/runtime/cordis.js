@@ -28,7 +28,8 @@
 // 服务有两种:
 //   - EDSL 自己的服务只有贡献模型一种形状(docs/OPLIB.md):键 k 的服务值是 Binding,冻结部分 F 加贡献
 //     多重集 C,在 Cordis 中的服务名是 svc(k)。
-//   - 宿主端口:键 k 对应宿主已有的服务(如 dsh 的 tools、webServer),由 definePort 声明。put 落到宿主的
+//   - 宿主端口:键 k 对应宿主已有的服务(如 dsh 的 tools、webServer),由 definePort(host, k, port) 声明,
+//     只对声明了 host 的插件生效(插件对象的 host 字段;没有 host 的插件,同名键仍是 EDSL 键)。put 落到宿主的
 //     登记 API 上,登记返回的 disposer 收进撤销栈:宿主经调用者的 ctx.effect 登记的(owned)从 fiber 上
 //     摘下,只返回裸 disposer 的(bare,如 webServer.register)本来就不归任何 fiber,收进来之后同样随
 //     卸载、中途失败与放弃加载撤销。宿主拒绝登记(如重名)时抛错,即演算中被拒的操作,加载失败。
@@ -45,15 +46,29 @@ class Binding {
   constructor(F) { this.F = F; this.C = []; }
 }
 
-// 宿主端口:key -> { service: 宿主的服务名或 null(环境端口), put?(service, value, ctx) -> disposer,
-//                     read?(service) -> value }
-const ports = new Map();
-function definePort(key, port) { ports.set(key, port); }
-const ambient = (k) => ports.has(k) && ports.get(k).service === null;
+// 宿主端口:host -> key -> { service: 宿主的服务名或 null(环境端口), shapes: put 值的形状或 null,
+//                             put?(service, value, ctx) -> disposer, read?(service) -> value }
+const hosts = new Map();
+function definePort(host, key, port) {
+  if (!hosts.has(host)) hosts.set(host, new Map());
+  hosts.get(host).set(key, port);
+}
+// 插件 plugin 的键 k 是不是端口
+const portOf = (plugin, k) => (plugin.host ? hosts.get(plugin.host)?.get(k) : undefined);
+const ambient = (plugin, k) => portOf(plugin, k)?.service === null;
 // 键在 Cordis 中的服务名
-const cname = (k) => (ports.has(k) ? ports.get(k).service : svc(k));
+const cname = (plugin, k) => { const p = portOf(plugin, k); return p ? p.service : svc(k); };
 // 交给 Cordis 的 inject:环境端口不是服务,不进 inject
-const cinject = (keys) => keys.filter((k) => !ambient(k)).map(cname);
+const cinject = (plugin, keys) => keys.filter((k) => !ambient(plugin, k)).map((k) => cname(plugin, k));
+// put 值的形状(hosts/<host>.json):某一种形状的必需字段都在,且没有多余的字段。前端在展开期/类型上
+// 检查同一件事;这里再查一次,手写的程序对象也逃不过。
+function checkShape(key, shapes, value) {
+  if (!shapes) return;
+  const fields = value && typeof value === "object" ? Object.keys(value) : [];
+  const ok = shapes.some((sh) => sh.required.every((f) => fields.includes(f))
+    && fields.every((f) => sh.required.includes(f) || sh.optional.includes(f)));
+  if (!ok) throw new Error(`put ${key}: fields ${fields.join(",")} fit no shape of the port`);
+}
 
 // 观察钩子:只供测试(difftest 的 edsl 写法)记录事件,默认什么也不做。
 // observe(event, ctx, key, value):event 为 put / unput(贡献生效 / 撤回之后)、provide(提供之后)。
@@ -122,8 +137,9 @@ function makeApply(plugin, present) {
 
       const binding = (key, own) => {
         if (inject.includes(key)) {
-          if (!ports.has(key)) return ctx[svc(key)];
-          return { port: ports.get(key), service: ambient(key) ? null : ctx[cname(key)] };
+          const port = portOf(plugin, key);
+          if (!port) return ctx[svc(key)];
+          return { port, service: port.service === null ? null : ctx[port.service] };
         }
         if (plugin.optional.includes(key)) return undefined; // 不在场的可选依赖
         if (plugin.provide.includes(key)) return own;
@@ -151,6 +167,7 @@ function makeApply(plugin, present) {
             const cell = { revoked: false, who: `${plugin.name} put ${ins.key}` };
             if (b.port) {
               if (!b.port.put) throw new Error(`host port ${ins.key} takes no put`);
+              checkShape(ins.key, b.port.shapes, ins.value);
               const undo = b.port.put(b.service, seal(ins.value, cell), ctx);
               detach(ctx, undo); // owned 的从 fiber 上摘下;bare 的本来就不在 fiber 上
               hooks.observe("put", ctx, ins.key, ins.value);
@@ -172,7 +189,7 @@ function makeApply(plugin, present) {
             return undefined;
           }
           case "provide": {
-            if (!plugin.provide.includes(ins.key) || ports.has(ins.key)) throw new Error(`EConflict ${ins.key}`);
+            if (!plugin.provide.includes(ins.key) || portOf(plugin, ins.key)) throw new Error(`EConflict ${ins.key}`);
             const cell = { revoked: false, who: `${plugin.name} provide ${ins.key}` };
             const b = new Binding(seal(ins.value, cell));
             const withdraw = detach(ctx, ctx.provide(svc(ins.key), b)); // 键已被占用时抛错,即 EConflict
@@ -189,7 +206,7 @@ function makeApply(plugin, present) {
           }
           case "on": {
             const react = {
-              name: `${plugin.name}/on:${String(ins.event)}`, inject, optional: [], provide: [],
+              name: `${plugin.name}/on:${String(ins.event)}`, host: plugin.host, inject, optional: [], provide: [],
               body: null,
             };
             const off = detach(ctx, ctx.on(ins.event, (arg) => {
@@ -241,7 +258,7 @@ function makeApply(plugin, present) {
 function makeShell(plugin) {
   return (ctx) => {
     let cur = null, curSet = null, queue = Promise.resolve(), dead = false;
-    const presentSet = () => plugin.optional.filter((k) => ambient(k) || ctx.get(cname(k)) !== undefined);
+    const presentSet = () => plugin.optional.filter((k) => ambient(plugin, k) || ctx.get(cname(plugin, k)) !== undefined);
     const same = (a, b) => a.length === b.length && a.every((k, i) => k === b[i]);
     // 换内层是一串异步动作,排成队列;外壳卸载时先停队列,再卸载当前的内层。
     // 内层的 disposer 从外壳 fiber 上摘下,只由这里负责,否则外壳卸载后排队的任务还可能再 spawn 一个。
@@ -253,7 +270,7 @@ function makeShell(plugin) {
         if (cur) { const c = cur; cur = null; await c(); }
         if (dead) return;
         curSet = s;
-        const inner = ctx.plugin({ name: plugin.name, inject: cinject([...plugin.inject, ...s]), apply: makeApply(plugin, s) });
+        const inner = ctx.plugin({ name: plugin.name, inject: cinject(plugin, [...plugin.inject, ...s]), apply: makeApply(plugin, s) });
         cur = detach(ctx, inner.dispose);
       }).catch((e) => ctx.logger.error(e));
     };
@@ -273,8 +290,8 @@ function toCordis(plugin) {
   let p = cache.get(plugin);
   if (!p) {
     p = plugin.optional.length
-      ? { name: plugin.name, inject: cinject(plugin.inject), apply: makeShell(plugin) }
-      : { name: plugin.name, inject: cinject(plugin.inject), apply: makeApply(plugin, []) };
+      ? { name: plugin.name, inject: cinject(plugin, plugin.inject), apply: makeShell(plugin) }
+      : { name: plugin.name, inject: cinject(plugin, plugin.inject), apply: makeApply(plugin, []) };
     cache.set(plugin, p);
   }
   return p;

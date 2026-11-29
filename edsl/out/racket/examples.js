@@ -77,9 +77,9 @@ const pet = {
         break L1;
       }
     }
-    yield I.resource(payload("payload/timer.js"), ["pet"]);
-    yield I.on("agent/created", function* (x2) {
-      yield I.put("tools", {"restrict": x2["agent"], "deny": "rm"});
+    const x2 = yield I.resource(payload("payload/timer.js"), ["pet"]);
+    yield I.on("agent/created", function* (x3) {
+      yield I.put("tools", {"restrict": x3["agent"], "deny": "rm"});
       return;
     });
     yield I.spawn(pet_helper);

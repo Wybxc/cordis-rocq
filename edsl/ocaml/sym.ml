@@ -5,7 +5,11 @@
      可选依赖 'o, 可提供的键 'p. 插件把它们标注成闭的变体, 用到别的键就是类型错误.
    - 反应的程序的 'p 是 no_provide, 任何键都与它不合一, 所以反应中不能 provide.
    - 程序对 value 是参数化的: 插件写在 functor (S : S) 里, 拿不到 value 的表示, 检查不了操作结果
-     (参数性). *)
+     (参数性).
+   - 宿主端口 (../hosts/<宿主>.json) 是另一种键 ('k, 'cap) Port.t, 由宿主模块 (如 dsh.ml) 定义. 它不是
+     Key.t, 所以不能 provide, 也不能用 read/put; 只能用 read_port (cap 为 read_cap 时) 与 put_port
+     (cap 为 'sh put_cap 时, 值是宿主模块的构造子造出的 'sh arg, 字段符合端口的形状). 插件用 ?ports 与
+     ?optional_ports 声明它用到的端口, 端口的 'k 与普通键共用 'a / 'o, 所以用到未声明的端口同样是类型错误. *)
 
 module Key : sig
   type +'k t
@@ -16,6 +20,35 @@ end = struct
   let v s = s
   let name s = s
 end
+
+(* 端口的能力: 只读, 或按形状 'sh put *)
+type read_cap = Read_cap
+type 'sh put_cap = Put_cap of 'sh
+
+module Port : sig
+  type (+'k, 'cap) t
+  type +'k decl
+  val v : host:string -> string -> ('k, 'cap) t   (* 只供宿主模块用 *)
+  val name : (_, _) t -> string
+  val decl : ('k, _) t -> 'k decl
+  val decl_name : _ decl -> string
+  val decl_host : _ decl -> string
+end = struct
+  type ('k, 'cap) t = { host : string; name : string }
+  type 'k decl = { dhost : string; dname : string }
+  let v ~host name = { host; name }
+  let name p = p.name
+  let decl p = { dhost = p.host; dname = p.name }
+  let decl_name d = d.dname
+  let decl_host d = d.dhost
+end
+
+(* 插件的宿主: 由它声明的端口决定, 端口必须属于同一个宿主 *)
+let host_of hosts =
+  match List.sort_uniq compare hosts with
+  | [] -> None
+  | [ h ] -> Some h
+  | hs -> invalid_arg ("ports of several hosts: " ^ String.concat " " hs)
 
 type no_provide = [ `No_provide_in_reaction ]
 
@@ -32,7 +65,8 @@ module type S = sig
   val provide : 'p Key.t -> value -> ('a, 'o, 'p) prog -> ('a, 'o, 'p) prog
   val spawn : plugin -> ('a, 'o, 'p) prog -> ('a, 'o, 'p) prog
   val on : string -> (value -> ('a, 'o, no_provide) prog) -> ('a, 'o, 'p) prog -> ('a, 'o, 'p) prog
-  val resource : string -> value list -> ('a, 'o, 'p) prog -> ('a, 'o, 'p) prog
+  (* 续延收到资源句柄 (rt.js 的 handle), 只能交给载荷 *)
+  val resource : string -> value list -> (value -> ('a, 'o, 'p) prog) -> ('a, 'o, 'p) prog
   val if_ : value -> ('a, 'o, 'p) prog -> ('a, 'o, 'p) prog -> ('a, 'o, 'p) prog
   val seq : ('a, 'o, 'p) prog -> ('a, 'o, 'p) prog -> ('a, 'o, 'p) prog
 
@@ -41,14 +75,23 @@ module type S = sig
   val bool : bool -> value
   val field : value -> string -> value
   val record : (string * value) list -> value
+  val list : value list -> value
   val present : value -> value
   val js : string -> value list -> value
   val eq : value -> value -> value
   val not_ : value -> value
 
+  (* 宿主端口 *)
+  type 'sh arg
+  val shaped : (string * value) list -> 'sh arg   (* 只供宿主模块的构造子用 *)
+  val put_port : ('a, 'sh put_cap) Port.t -> 'sh arg -> ('a, 'o, 'p) prog -> ('a, 'o, 'p) prog
+  val read_port : ('a, read_cap) Port.t -> (value -> ('a, 'o, 'p) prog) -> ('a, 'o, 'p) prog
+  val read_port_opt : ('o, read_cap) Port.t -> (value -> ('a, 'o, 'p) prog) -> ('a, 'o, 'p) prog
+
+  (* inject 列表是 inject 的键接着 ports, optional 列表是 optional 的键接着 optional_ports *)
   val plugin :
-    name:string -> inject:'a Key.t list -> optional:'o Key.t list -> provide:'p Key.t list ->
-    ('a, 'o, 'p) prog -> plugin
+    name:string -> inject:'a Key.t list -> ?ports:'a Port.decl list -> optional:'o Key.t list ->
+    ?optional_ports:'o Port.decl list -> provide:'p Key.t list -> ('a, 'o, 'p) prog -> plugin
 end
 
 (* 与 Racket 版的 when 展开方式相同, 以便两边的 AST 逐字一致 *)

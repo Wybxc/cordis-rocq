@@ -6,8 +6,8 @@ cd "$(dirname "$0")"
 export DUNE_BUILD_DIR=${DUNE_BUILD_DIR:-/tmp/edsl-ocaml-build}   # /mnt 上 dune 无法建 socket
 
 echo "### Racket"
-( cd racket && raco make examples.rkt gen.rkt && racket gen.rkt examples.rkt >/dev/null )
-for f in key escape react; do
+( cd racket && raco make examples.rkt dsh.rkt gen.rkt && racket gen.rkt examples.rkt >/dev/null && racket gen.rkt dsh.rkt >/dev/null )
+for f in key escape react port-read port-provide port-shape port-literal; do
   if (cd racket && raco make "bad/$f.rkt" 2>/tmp/err); then echo "bad/$f.rkt 不应通过"; exit 1; fi
   echo "rejected bad/$f.rkt: $(head -1 /tmp/err)"
 done
@@ -19,12 +19,14 @@ for f in partial cycle; do
 done
 
 echo "### OCaml"
-( cd ocaml && dune build ./gen.exe && mkdir -p ../out/ocaml && "$DUNE_BUILD_DIR/default/gen.exe" examples ../out/ocaml >/dev/null )
+( cd ocaml && dune build ./gen.exe && mkdir -p ../out/ocaml && "$DUNE_BUILD_DIR/default/gen.exe" examples ../out/ocaml >/dev/null   && "$DUNE_BUILD_DIR/default/gen.exe" dsh ../out/ocaml >/dev/null )
 sh ocaml/check-bad.sh >/dev/null 2>&1 || true
 
 echo "### 两版输出比较"
-for ext in ast js analysis; do
-  cmp "out/racket/examples.$ext" "out/ocaml/examples.$ext" && echo "examples.$ext identical"
+for set in examples dsh; do
+  for ext in ast js analysis; do
+    cmp "out/racket/$set.$ext" "out/ocaml/$set.$ext" && echo "$set.$ext identical"
+  done
 done
 
 echo "### 生命周期测试"

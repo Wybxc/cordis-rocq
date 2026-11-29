@@ -7,17 +7,17 @@
 (require racket/string racket/list)
 (provide (struct-out plugin) current-sym
          done/r fail/r read/r read?/r put/r provide/r spawn/r on/r resource/r if/r seq/r
-         lit/r field/r record/r present/r js/r eq/r not/r
+         lit/r field/r record/r list/r present/r js/r eq/r not/r
          render-ast render-js-module analyze link-check sx->string)
 
 ;;; ------------------------------------------------------------------
 ;;; 签名
 (struct sym (done fail read read? put provide spawn on resource if seq
-             lit field record present js eq not))
+             lit field record list present js eq not))
 (define current-sym (make-parameter #f))
 
-;; name: 字符串; inject/optional/provide: 字符串列表; body: (-> repr)
-(struct plugin (name inject optional provide body))
+;; name: 字符串; host: 宿主名 (字符串) 或 #f; inject/optional/provide: 字符串列表; body: (-> repr)
+(struct plugin (name host inject optional provide body))
 
 (define-syntax-rule (define-methods [name acc] ...)
   (begin (define (name . args) (apply (acc (current-sym)) args)) ...))
@@ -25,7 +25,7 @@
   [done/r sym-done] [fail/r sym-fail] [read/r sym-read] [read?/r sym-read?]
   [put/r sym-put] [provide/r sym-provide] [spawn/r sym-spawn] [on/r sym-on]
   [resource/r sym-resource] [if/r sym-if] [seq/r sym-seq]
-  [lit/r sym-lit] [field/r sym-field] [record/r sym-record] [present/r sym-present]
+  [lit/r sym-lit] [field/r sym-field] [record/r sym-record] [list/r sym-list] [present/r sym-present]
   [js/r sym-js] [eq/r sym-eq] [not/r sym-not])
 
 ;; 续延在渲染时才被调用, 所以整个渲染过程都要在 current-sym 之下进行
@@ -70,13 +70,14 @@
        (λ (c p) (λ (g) `(spawn ,(plugin-name c) ,(p g))))
        (λ (ev κ p) (λ (g) (let*-values ([(x h) (bind-var g κ)] [(p) (p g)])
                             `(on ,ev ,x ,h ,p))))
-       (λ (path args p) (λ (g) (let* ([as (for/list ([a args]) (a g))] [p (p g)])
-                                 `(resource ,path ,as ,p))))
+       (λ (path args κ) (λ (g) (let*-values ([(as) (for/list ([a args]) (a g))] [(x b) (bind-var g κ)])
+                                 `(resource ,path ,as ,x ,b))))
        (λ (c a b) (λ (g) (let* ([c (c g)] [a (a g)] [b (b g)]) `(if ,c ,a ,b))))
        (λ (a b) (λ (g) (let* ([a (a g)] [b (b g)]) `(seq ,a ,b))))
        (λ (v) (λ (g) `(lit ,v)))
        (λ (e f) (λ (g) `(field ,(e g) ,f)))
        (λ (kvs) (λ (g) `(record ,@(for/list ([kv kvs]) (list (car kv) ((cdr kv) g))))))
+       (λ (es) (λ (g) `(list ,@(for/list ([e es]) (e g)))))
        (λ (e) (λ (g) `(present ,(e g))))
        (λ (path args) (λ (g) `(js ,path ,@(for/list ([a args]) (a g)))))
        (λ (a b) (λ (g) (let* ([a (a g)] [b (b g)]) `(eq ,a ,b))))
@@ -84,7 +85,8 @@
 
 (define (render-ast p)
   (sx->string
-   `(plugin ,(plugin-name p) (inject ,@(plugin-inject p)) (optional ,@(plugin-optional p))
+   `(plugin ,(plugin-name p) ,@(if (plugin-host p) `((host ,(plugin-host p))) '())
+            (inject ,@(plugin-inject p)) (optional ,@(plugin-optional p))
             (provide ,@(plugin-provide p)) ,(run-under ast-sym p (new-gen)))))
 
 ;;; ------------------------------------------------------------------
@@ -120,10 +122,11 @@
                      (define head (ln ind (format "yield I.on(~a, function* (~a) {" (json-str ev) x)))
                      (define h ((κ (λ (g) x)) g (add1 ind) "return;"))
                      (append (list head) h (list (ln ind "});")) (p g ind d))))
-       (λ (path args p) (λ (g ind d)
+       (λ (path args κ) (λ (g ind d)
                           (define as (string-join (for/list ([a args]) (a g)) ", "))
-                          (cons (ln ind (format "yield I.resource(payload(~a), [~a]);" (json-str path) as))
-                                (p g ind d))))
+                          (define x (fresh-var! g))
+                          (cons (ln ind (format "const ~a = yield I.resource(payload(~a), [~a]);" x (json-str path) as))
+                                ((κ (λ (g) x)) g ind d))))
        (λ (c a b) (λ (g ind d)
                     (define cs (c g))
                     (define as (a g (add1 ind) d))
@@ -142,6 +145,7 @@
                          "{" (string-join (for/list ([kv kvs])
                                             (format "~a: ~a" (json-str (car kv)) ((cdr kv) g)))
                                           ", ") "}")))
+       (λ (es) (λ (g) (string-append "[" (string-join (for/list ([e es]) (e g)) ", ") "]")))
        (λ (e) (λ (g) (format "(~a !== null)" (e g))))
        (λ (path args) (λ (g) (format "I.lazy(~a, [~a])" (json-str path)
                                      (string-join (for/list ([a args]) (a g)) ", "))))
@@ -152,8 +156,9 @@
   (define body (run-under js-sym p (new-gen) 2 "return;"))
   (append
    (list (format "const ~a = {" (js-ident (plugin-name p)))
-         (ln 1 (format "name: ~a," (json-str (plugin-name p))))
-         (ln 1 (format "inject: ~a," (js-array (plugin-inject p))))
+         (ln 1 (format "name: ~a," (json-str (plugin-name p)))))
+   (if (plugin-host p) (list (ln 1 (format "host: ~a," (json-str (plugin-host p))))) '())
+   (list (ln 1 (format "inject: ~a," (js-array (plugin-inject p))))
          (ln 1 (format "optional: ~a," (js-array (plugin-optional p))))
          (ln 1 (format "provide: ~a," (js-array (plugin-provide p))))
          (ln 1 "body: function* () {"))
@@ -164,8 +169,11 @@
   (string-join
    (append (list "\"use strict\";"
                  "// generated by cordis-edsl; do not edit"
-                 "const { I, payload } = require(\"../../runtime/rt.js\");"
-                 "")
+                 "const { I, payload } = require(\"../../runtime/rt.js\");")
+           ;; 用到宿主端口的插件: 加载宿主的端口声明 (runtime/<宿主>.js)
+           (for/list ([h (sort (remove-duplicates (filter values (map plugin-host ps))) string<?)])
+             (format "require(\"../../runtime/~a.js\");" h))
+           (list "")
            (append-map render-js-plugin ps)
            (list (format "module.exports = { ~a };"
                          (string-join (map (λ (p) (js-ident (plugin-name p))) ps) ", "))
@@ -185,13 +193,13 @@
        (λ (k e p) (prefix `(provide ,k) p))
        (λ (c p) (prefix `(spawn ,(plugin-name c)) p))
        (λ (ev κ p) (prefix `(on ,ev ,(κ 'sym)) p))
-       (λ (path args p) (prefix `(resource ,path) p))
+       (λ (path args κ) (prefix `(resource ,path) (κ 'sym)))
        (λ (c a b) (append a b))
        (λ (a b) (append* (for/list ([pa a])
                            (if (eq? (last pa) 'done)
                                (for/list ([pb b]) (append (drop-right pa 1) pb))
                                (list pa)))))
-       (λ (v) 'sym) (λ (e f) 'sym) (λ (kvs) 'sym) (λ (e) 'sym)
+       (λ (v) 'sym) (λ (e f) 'sym) (λ (kvs) 'sym) (λ (es) 'sym) (λ (e) 'sym)
        (λ (path args) 'sym) (λ (a b) 'sym) (λ (a) 'sym)))
 
 ;; 返回 (values 报告行 错误列表 spawn的名字)

@@ -30,6 +30,7 @@ let () =
     | "examples" -> (module Examples.Make)
     | "partial" -> (module Negative.Partial)
     | "cycle" -> (module Negative.Cycle)
+    | "dsh" -> (module Dsh_plugins.Make)
     | s -> failwith ("unknown set " ^ s)
   in
   run m set out

@@ -1,15 +1,17 @@
 "use strict";
 // dsh.js — dsh 宿主服务的端口(见 cordis.js 的 definePort)。require 一次即声明。
 //
-// 每个端口说明 EDSL 的 put 落到哪个登记 API,以及宿主的登记是 owned 还是 bare
-// (checker/lib/host.mjs 文件头;出处是 deepseek-harness 源码):
+// 端口的元数据(服务名、能否 read、put 值的形状)在 ../hosts/dsh.json,前端(Racket、OCaml)按同一张表在
+// 展开期/类型上检查;这里只给出每个端口的 put 落到哪个登记 API,并核对两边列出的端口相同。
+// 插件声明 host: "dsh" 时,这些键才是端口;没有声明 host 的插件,同名的键仍是普通的 EDSL 键。
+//
+// 宿主的登记是 owned 还是 bare(checker/lib/host.mjs 文件头;出处是 deepseek-harness 源码):
 //
 //   tools      put({ name, description, parameters, output, execute, when? })
 //                → tools.register(def, { when }),owned(经调用者的 ctx.effect),同层重名抛错
 //   webServer  put({ kind?, path, handler })  → webServer.register(route),kind 默认 exact;bare;重名抛错
-//              put({ upgrade: path, handler }) → webServer.registerUpgrade(route);bare;重名抛错
-//              put({ tapIndex: transform })    → webServer.tapIndex(transform);bare
-//
+//              put({ upgrade, handler })       → webServer.registerUpgrade({ path: upgrade, handler });bare;重名抛错
+//              put({ tapIndex })               → webServer.tapIndex(tapIndex);bare
 //   events     环境端口(不是服务,总在场)。put({ event, handler }) → ctx.on(event, handler),owned。
 //              监听器是对事件总线的贡献(OPLIB 第 5 节):随卸载撤销,卸载后宿主缓存的 handler 调用即抛错。
 //              与 I.on 不同:I.on 的反应是子 fiber,效应入栈;这里的 handler 是载荷,只在调用期运行。
@@ -22,32 +24,33 @@
 // 还没有端口。
 
 const { definePort } = require("./cordis.js");
+const table = require("../hosts/dsh.json");
 
-definePort("tools", {
-  service: "tools",
-  put(tools, value) {
+const puts = {
+  tools(tools, value) {
     const { when, ...def } = value;
     return tools.register(def, when === undefined ? {} : { when });
   },
-});
-
-definePort("webServer", {
-  service: "webServer",
-  put(ws, value) {
+  webServer(ws, value) {
     if (value.upgrade !== undefined) return ws.registerUpgrade({ path: value.upgrade, handler: value.handler });
     if (value.tapIndex !== undefined) return ws.tapIndex(value.tapIndex);
     return ws.register({ kind: value.kind ?? "exact", path: value.path, handler: value.handler });
   },
-});
-
-definePort("events", {
-  service: null,
-  put(_, value, ctx) {
+  events(_, value, ctx) {
     return ctx.on(value.event, value.handler);
   },
-});
+};
 
-for (const s of ["credentials", "connection", "deepseekAccount", "sessionTitle"])
-  definePort(s, { service: s, read: (service) => service });
+for (const [key, meta] of Object.entries(table)) {
+  if (meta.put && !puts[key]) throw new Error(`dsh.js: port ${key} has put shapes but no register API`);
+  definePort("dsh", key, {
+    service: meta.service,
+    shapes: meta.put ?? null,
+    put: meta.put ? puts[key] : undefined,
+    read: meta.read ? (service) => service : undefined,
+  });
+}
+for (const key of Object.keys(puts))
+  if (!table[key]?.put) throw new Error(`dsh.js: ${key} is not a put port in hosts/dsh.json`);
 
 module.exports = {};

@@ -449,8 +449,8 @@ spawn。语义就是 Ext/Optional.v 的"在场集变化时一律重载",区别�
 写的时候遇到一处:演示插件的 `package.json` 声明了 `"type": "module"`,同目录下 CommonJS 写的载荷要用
 `.cjs` 扩展名,否则路由一被调用处理器就抛错(宿主答 400)。
 
-**还没有做的。** 演示插件是手写的程序对象,不是 Racket/OCaml 前端生成的;前端还不知道端口键(键检查
-只看 inject 列表,不区分端口)。第 9 节第 5 步的 dsh-windows-mcp 还没有改写。
+**还没有做的。** ~~演示插件是手写的程序对象,前端还不知道端口键。~~ 已补上(10.8):演示插件与 whale 都由
+前端生成。第 9 节第 5 步的 dsh-windows-mcp 还没有改写。
 
 ### 10.7 改写 dsh-whale-widget(2026-11-29)
 
@@ -459,7 +459,8 @@ spawn。语义就是 Ext/Optional.v 的"在场集变化时一律重载",区别�
 不复制、不改动:
 
 - 原插件的 `apply` 本身就是生命周期代码。`engine.cjs` 把它放在一个只记录的假 ctx 上运行:登记一律只记下来,
-  返回空的 disposer;记下的是业务闭包与它们共享的状态。真正的登记全由 EDSL 程序(`index.mjs`)经端口完成。
+  返回空的 disposer;记下的是业务闭包与它们共享的状态。真正的登记全由 EDSL 程序经端口完成。程序最初是手写的
+  程序对象,现在写在 `edsl/racket/dsh.rkt`(OCaml 版 `edsl/ocaml/dsh_plugins.ml`),装的是前端生成的 JS(10.8)。
 - 记下的状态是资源(5.2 的句柄):获取时运行原插件的 `apply`,释放时运行它 `ctx.effect` 里的清理(其中有它
   自己的计时器)。路由处理器、监听器、`tapIndex` 都是 `I.lazy(载荷, [句柄, …])`,调用期才从资源取出。
 - 记下的路由、事件必须与程序声明的清单逐项相同,否则获取失败,以免原插件换了版本而程序还按旧清单登记。
@@ -469,13 +470,16 @@ spawn。语义就是 Ext/Optional.v 的"在场集变化时一律重载",区别�
 ```
 外层 edsl-whale        inject events
   resource dns ipv4first          原插件在模块顶层设置、从不恢复(checker B 类)
-  h0 ← resource root              import 原插件,运行 apply(假 root)
+  root ← resource root            import 原插件,运行 apply(假 root),记下 index-inject 行
   put events webserver/index-inject   原插件特意不等服务:桌面端只在宿主启动时收集一次注入表
   spawn 内层
 内层 edsl-whale-core   inject webServer credentials connection events,optional deepseekAccount sessionTitle
-  read 四个服务;h ← resource core [h0, 服务, 路由清单, 事件清单]
+  read 四个服务;h ← resource core [服务, 路由清单, 事件清单]
   put events ×4;put webServer ×26;put webServer tapIndex
 ```
+
+内层自己再跑一遍原插件的 root 部分取回调,不从外层拿:spawn 不能带参数,而 root 部分只做登记,跑两遍无害。
+手写版本让内层闭包捕获外层的句柄,那在语言里写不出来;改成前端生成时(10.8)按这个结构重写了。
 
 与原插件的差别都在生命周期上:路由撞名时已登记的部分撤销(A 类);dns 解析序随外层卸载恢复(B 类);
 `deepseekAccount`、`sessionTitle` 原插件在调用期 `ctx.get`,这里是可选依赖,出现或消失时内层重载。
@@ -510,7 +514,8 @@ P2 那一行是 `errors/ViewFail.v` 的 VClear(失败只对它所在的视图有
 
 **这次改写说明了什么。**
 
-- 生命周期确实只占几十行,且能完全从业务逻辑里剥出来:程序 30 行,原插件的生命周期 bug 全在这一层。
+- 生命周期确实只占几十行,且能完全从业务逻辑里剥出来:程序 50 行(26 条路由逐条写出),原插件的生命周期
+  bug 全在这一层。
 - 原插件的业务闭包共享一大块可变状态。这在 5.1 的纪律下写不出来(载荷不能有共享的可变状态),
   资源句柄给了它一个合法的位置:状态是资源,释放随卸载。
 - 原插件的两处注释正是在和 Cordis 的生命周期较劲:对象级 inject 会推迟 index-inject 行(改成局部
@@ -518,6 +523,41 @@ P2 那一行是 `errors/ViewFail.v` 的 VClear(失败只对它所在的视图有
   EDSL 里前者是外层加 spawn,后者不用写。
 - 没有覆盖的:用假 ctx 记录要求原插件的 apply 只做登记、不依赖登记的返回值;whale 满足,一般插件不一定。
   记下的业务闭包在调用期做什么(读写 `$DSH_HOME` 下的文件、请求余额接口)不归演算管(5.2)。
+
+### 10.8 前端认端口(2026-11-29)
+
+10.6、10.7 的插件起初是手写的程序对象,前端不知道端口:Racket 与 OCaml 的键只有一种,`read webServer`、
+`provide tools`、缺 `handler` 的路由都要到运行时才出错,环境端口 `events` 也没有合适的位置。现在两个前端都
+认端口,演示插件与 whale 由前端生成(`racket/dsh.rkt`、`ocaml/dsh_plugins.ml`),两边的 AST、JS、分析报告
+逐字相同,`edsl/dsh/*/index.mjs` 只是把生成的插件交给 `toCordis`。
+
+**端口表只有一份**:`edsl/hosts/dsh.json`,列出每个端口的服务名(环境端口为 null)、能否 read、put 值的
+形状(必需字段与可选字段,可有几种)。Racket 在展开期读它;`runtime/dsh.js` 读它并核对每个可 put 的端口都有
+登记 API;OCaml 的 `ocaml/dsh.ml` 按它手写(不一致时运行时的形状检查在 put 时抛错)。
+
+**端口跟宿主走,不跟名字走。** 示例里的 `tools` 是普通 EDSL 键(tools-host 提供),dsh 也有一个叫 `tools`
+的端口。所以插件要声明宿主:Racket 写 `#:host dsh`,OCaml 由插件用到的端口决定(端口值带宿主名);生成的
+插件对象带 `host: "dsh"`,适配层只对声明了这个宿主的插件把这些键当端口(`definePort(host, key, port)`)。
+没有宿主的插件,同名键照旧。
+
+| 检查 | Racket(展开期,`lang.rkt`) | OCaml(类型,`sym.ml`、`dsh.ml`) | 运行时(`cordis.js`) |
+|---|---|---|---|
+| 端口只能 inject 或 optional | `#:provide` 里写端口即报错 | 端口是 `('k, 'cap) Port.t`,不是 `Key.t`,进不了 `~provide`;用 `?ports`、`?optional_ports` 声明 | provide 端口键即 `EConflict` |
+| 不能 provide | `provide` 端口即报错 | `provide` 只收 `Key.t` | 同上 |
+| 只有只读端口能 read | 端口表没有 `read` 时报错 | `read_port` 只收 `read_cap` 的端口 | 端口没有 `read` 即抛错 |
+| put 值符合形状 | 值必须是 `record` 字面量,字段集合要符合某一种形状 | `put_port` 只收 `'sh arg`,只能由 `Dsh.Make` 的构造子(`route`、`tool`、`listener`…)造出,字段即带标签参数;把路由交给 `tools` 是类型错误 | `checkShape`:手写对象也逃不过 |
+| 用到未声明的端口 | 同普通键 | 端口的 `'k` 与普通键共用 `'a`/`'o` | 同普通键 |
+
+反例:`racket/bad/port-{read,provide,shape,literal}.rkt`、`ocaml/bad/port_{read,provide,shape}.ml`,
+`check.sh` 确认它们都被拒绝,报错指向源码位置。
+
+为了写出 whale,语言还加了两样:`(x <- resource path e …)` 绑定资源句柄(5.2),OCaml 的 `resource` 相应地
+收一个续延;以及 `list` 表达式(资源参数里的路由清单)。`resource` 原来的语句形式照用,只是生成的 JS 多绑
+一个变量。
+
+验证:`check.sh` 全过(两版输出逐字相同、反例全被拒、rt.js 与真实 Cordis 上的测试、whale 测试换成生成的
+插件后 7 项照过);真实宿主上用生成的插件重跑 `edsl-demo`、`p2-edsl-demo`、`edsl-whale` 三个场景,结果与
+手写版相同(10.6、10.7 的表)。
 
 ## 11. 待定问题
 
