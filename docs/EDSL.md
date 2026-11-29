@@ -254,8 +254,12 @@ Rocq 证的是演算,生成的 JS 在真实 Cordis 上的行为与演算之间�
 
 演算与真实 Cordis 之间的差分测试已经有了(`difftest/`):从 `Calculus.v` 抽取 `step`,把 Cordis 上记下的
 事件序列逐步重放,插件可以写成 async 生成器,即 EDSL 的写法。它测的是 Cordis ⊆ 演算,插件由规格生成,
-不经 EDSL。EDSL 一侧还差两环:`rt.js` 与抽取的 `step` 在落定粒度上对拍(research/README.md 课题 6),
-以及 EDSL 生成的插件经适配层在真实 Cordis 上运行。
+不经 EDSL。
+
+`rt.js` 与抽取的 `step` 的对拍也已经做了(`difftest/rt/`,2026-11-29,research/README.md 课题 6):同一组用例
+在 `rt.js` 上运行,每走一步就在演算上走对应的标签并比较状态,粒度比落定细。服务实例是贡献多重集
+(`Services/Listeners.v`)。结果与发现的 bug 见 difftest/README.md "rt.js 对拍"。EDSL 一侧还差一环:
+EDSL 生成的插件经适配层在真实 Cordis 上运行。
 
 ## 9. 要做的事
 
@@ -268,7 +272,7 @@ Rocq 证的是演算,生成的 JS 在真实 Cordis 上的行为与演算之间�
 | 3 | 写垫片 `rt`(手写版) | 完成,与 errors/、keys/ 的不一致见第 12 节 |
 | 4 | 演算扩展可选依赖,重做合流证明(Rocq) | 完成(EXTENSIONS.md E1a–E1e) |
 | 5 | 第一批改写:dsh-windows-mcp、dsh-whale-widget。它们主要是路由加工具,而它们的 bug 正是 (d) 类泄漏,最能检验 `resource` 与语言的实际可用性 | 未开始;需要先有 Cordis 适配层 |
-| 6 | 差分测试 | 演算对 Cordis 已有(`difftest/`);`rt.js` 对抽取的 `step`、EDSL 插件在 Cordis 上都未做(第 8 节) |
+| 6 | 差分测试 | 演算对 Cordis 已有(`difftest/`);`rt.js` 对抽取的 `step` 已做(`difftest/rt/`);EDSL 插件在 Cordis 上未做(第 8 节) |
 | 7 | 评估 Rocq → OCaml → JS 的运行时抽取 | 未尝试;`difftest/Extract.v` 已能把 `step` 抽到 OCaml,js_of_ocaml 已装好 |
 
 ## 10. 原型(2026-11-19)
@@ -321,8 +325,8 @@ dune 在 `/mnt/d` 上建不了 socket,构建目录要放在 Linux 文件系统�
 ### 10.4 没有做的
 
 - 垫片不在真实的 Cordis 上运行,`rt` 是一个独立的演算实现。Cordis 适配层还没有写。
-- 没有和演算做差分测试,测试直接检查 `rt` 上的性质。现在对照物应当用 `difftest/` 抽取的 `step`,
-  而不是 proto 的解释器(第 8 节)。
+- 没有和演算做差分测试,测试直接检查 `rt` 上的性质。(2026-11-29 已补上:对照物是 `difftest/` 抽取的 `step`,
+  而不是 proto 的解释器,见第 8 节。)
 - 带谓词的贡献没有进语言,示例中的条件生效靠的是 view 解释贡献中的数据(`when` 字段)。
 - 异步初始化、载荷 lint、source map 没有做。载荷义务(5.2)目前没有任何检查。异步初始化的语义已定(6.2 第 4 条)。
 - 载荷闭包调用期的作用域(卸载时停止它发起的异步工作、释放它获取的资源)没有做。
@@ -355,4 +359,8 @@ dune 在 `/mnt/d` 上建不了 socket,构建目录要放在 Linux 文件系统�
 | **贡献键**(CONTRIB.md,E6a–E6d):贡献带宿主填写的标记;私有名按 `(tag, name)` 区分,公开名冲突是确定的值;中间件链按规范次序 | `put` 往无标记的多重集里加;次序与冲突由 view 自己处理 | `put` 由垫片打标记;区分私有名与公开名;链式贡献按 `chain_perm` 的规范次序。谓词贡献(6.2 第 3 条)放进推导函数 |
 | **带参数的反应**(`Ext/Intersect.v`) | `on` 的处理器是静态的 | 可选:`on` 按事件载荷实例化子组件,支持交集生命期(6.3) |
 
-垫片的改动应当先于签名的改动做,并先做 `rt.js` 与抽取的 `step` 的对拍(第 8 节),这样上表每一行的改动都有对照物可测。
+垫片的改动应当先于签名的改动做,这样上表每一行的改动都有对照物可测。`rt.js` 与抽取的 `step` 的对拍已经有了
+(第 8 节),它找到并修掉了一处守卫的 bug:`_undo` 原先只在撤到 provide 那一项时才等依赖者,演算的 `held`
+要求整个卸载都等。上表各行要进对拍,需要相应的演算实例:失败按视图记录要从 `errors/ViewFail.v` 抽取,
+键卫生要从 `keys/Scoped.v` 抽取,贡献键要以 `Services/Contrib.v` 为服务;rt.js 补上 restart 之后,
+含 restart 的用例也能进来。

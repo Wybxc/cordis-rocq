@@ -253,6 +253,9 @@ class Manager {
 
   _undo(f) {
     if (f.acc.length === 0) { f.phase = "inactive"; f.view = null; return "unloaded"; }
+    // 守卫(演算的 held):还有别的已安装 fiber 解析本 fiber 的某个 provide 时,一项也不撤销,
+    // 依赖者面对的始终是完整的提供者。只在撤到 provide 那一项时才查,依赖者会看到撤了一半的效应。
+    if (f.acc.some((u) => u.kind === "provide" && this.resolvedBy(u.pid, f.id))) return null;
     const u = f.acc[0];
     switch (u.kind) {
       case "put": {

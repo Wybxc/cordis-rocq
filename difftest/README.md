@@ -38,6 +38,7 @@ coqc -Q theories Cordis difftest/Extract.v
 | `cordis/gen.mjs` | 组件库与编排脚本的枚举 |
 | `cordis/run.mjs` | 在 Cordis 上运行用例，记下事件和快照 |
 | `cordis/summarize.mjs` | 归组，挑最短见证 |
+| `ExtractRt.v`、`rt/` | 对 EDSL 的运行时 `edsl/runtime/rt.js` 做同样的事，比较粒度是单个标签，见下文"rt.js 对拍" |
 
 ## 怎样对应
 
@@ -162,6 +163,49 @@ DESIGN 第 2 节 e 条与 2.1 节记的正是这一点，上游的约定是"互�
 - 事件之间的中间状态不比较；比较的粒度是事件。restart 按它生效的时刻线性化（见上）。
 - 抽取用了 `ExtrOcamlNatInt`（`nat` 映射到 OCaml 的 `int`），这是标准的可信抽取，数值都很小。
 - 一处已知的说明性放宽（从未加载过的 fiber 被 dispose 时的 UNLOADING），见"比较什么"。
+
+## rt.js 对拍（2026-11-29）
+
+EDSL 生成的插件不跑在 Cordis 上，而是跑在手写的垫片 `edsl/runtime/rt.js` 上（[EDSL.md](../docs/EDSL.md)
+第 2 节）。这一节检查垫片本身：同样的组件库与编排脚本在 rt.js 上运行，轨迹在抽取的演算上重放。
+
+```sh
+sh rt/run.sh 3            # 长度不超过 3 的脚本, 每个用例按 4 个调度 (顺序与种子 1-3) 各跑一遍
+sh rt/run.sh 4 o,1        # 长度 4, 两个调度
+```
+
+改了演算之后在仓库根目录重新抽取：`coqc -Q theories Cordis difftest/ExtractRt.v`。
+
+**与 Cordis 一侧的差别。**
+
+- **粒度是单个标签。** rt.js 本身逐步执行，`Manager.step` 走一步就是演算的一个标签（`begin` 即 `LBegin`，
+  `undo` 即 `LUndo`，`retire` 即 `LRetireChild`，等等，映射表见 `rt/replay.ml` 文件头），所以每一步之后都
+  比较 fiber 的状态、disposed 标记、每个键的提供者与贡献多重集；rt 落定时要求演算静止。不需要 Cordis 一侧的
+  线性化与说明性放宽。
+- **服务是贡献多重集。** rt.js 的服务只有贡献模型一种形状，于是演算实例换成 `Services/Listeners.v`
+  （状态是列表，按 `Permutation` 比较，驱动比较排序后的列表）：`['op', k, x, v]` 写成 `put(k, x)`，即
+  `POp k (LOn x)`。登记表的撞名（组件 Cx）在这里不再失败。rt.js 的读取（`read` 冻结部分 F）不入撤销栈，
+  演算的 `POp` 都入栈，所以测试程序不读。
+- **没有 restart。** rt.js 没有对应 `O-Restart` 的接口，含 restart 的用例跳过。
+- **中途动作。** 生成器交出第 j 条指令之前记下 j，驱动在这个 fiber 下一次被调度之前执行挂在 (c, j) 上的动作。
+
+**结果。** 长度不超过 3 的脚本、4 个调度，共 44 096 次运行（跳过含 restart 的用例 2 286 个）。第一次运行有
+259 次分歧，都是同一类，即守卫：
+
+```
+insert C, insert Pw, dispose #1 @C:0     (Pw: provide k0, 在 k0 上 put 8)
+   ...
+   ev leave 1        Pw 开始卸载, C 还在加载, 它的视图解析 Pw 的 k0
+>> ev undo 1         rt 撤掉 Pw 的 put 8; 演算的 held 不允许: 还有已安装的 fiber 解析它的 provide
+```
+
+rt.js 只在撤到 provide 那一项时才查守卫，在那之前照样撤销同一个 fiber 更早的效应，依赖者于是面对一个撤了
+一半的提供者。演算的守卫 `held` 看整个累加器：只要还有依赖者，一项也不撤（Cordis 同样先等全部依赖者，再
+启动任何 disposer）。改为在 `_undo` 开头检查整个累加器之后，全部 44 096 次运行一致；长度 4、两个调度（顺序与种子 1）的
+387 416 次运行（跳过 76 091 个含 restart 的用例）也全部一致，约两分半钟。EDSL 自己的生命周期测试
+（`edsl/test/run.js`）照样通过。
+
+这是 EDSL.md 10.3 之后垫片中发现的第二个 bug，两次都在手写的逻辑与演算的规则对不上的地方。
 
 ## 下一步
 
