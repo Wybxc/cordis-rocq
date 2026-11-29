@@ -88,7 +88,6 @@ sh build.sh
 | `Ext/OptSpawn.v` | optional dependencies: confluence with spawn, children without optional dependencies (`xspawn_confluence`) |
 | `Ext/OptRecovery.v`, `Ext/OptTermination.v` | optional dependencies: recovery exactness and termination (`xrecovery_exact`, `xrecovery_from_init`, `xtermination`, `xtermination_reachable`) |
 | `Ext/Orchestrator.v` | extension: orchestrators as input sources; tiers 0–2 for orchestrated runs; confluence up to a permutation of the survivors (`orch_wf`, `orch_live`, `orch_recovery`, `dynamic_agree_perm`, `install_order`) |
-| `Ext/ResourceLedger.v` | asynchronous resource reservation, late acquisition, and one-shot cleanup ([model and scope](docs/RESOURCE-LEDGER.md)) |
 | `Ext/Intersect.v`, `Ext/IntersectLive.v` | extension: payload-indexed reactions; an effect lives within its parent and its providers; safety, recovery, termination, no deadlock (`effect_within`, `ieffect_exact`, `itermination`, `iquiet_settled`) |
 | `Ext/ExtOrdering.v` | who may move a value, on extended runs (`xvalue_moves`, `ivalue_moves`) |
 | `Ext/Examples.v` | worked examples: an optional dependency under two schedules; an agent with an attached effect |
