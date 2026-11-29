@@ -4,7 +4,8 @@
     the logical tag used to resolve private names. Erasing only the execution
     token retains tags, names, values, and multiplicities. *)
 From Stdlib Require Import RelationClasses List PeanoNat Bool Permutation.
-From Cordis Require Import Prelude Service Listeners Contrib ContribConf Compose Summary.
+From Cordis Require Import Prelude Service Calculus Recovery Compose Summary
+  Listeners Contrib ContribConf.
 From Cordis Require EventBus.
 Import ListNotations.
 
@@ -147,6 +148,40 @@ Section Tokenized.
     split; [exact token_contrib_well_behaved|].
     intros. now apply token_contrib_revert_indep.
   Qed.
+
+  (** Recovery uses exact token withdrawal for every pair allowed by
+      [contrib_meet], including two equal contributions. *)
+  Section RecoveryCorollary.
+    Context {K C : Type} (prog : C -> @Component K TokenContrib C).
+    Local Notation TS := TokenContrib.
+    Local Notation meet := (contrib_meet Tag Name V tag_eq_dec name_eq_dec v_eq_dec public prio).
+
+    Lemma token_covers_no_read :
+      (forall c k q x, ~ OpAt TS k (Read q x) (body TS (prog c))) ->
+      Covers TS prog meet.
+    Proof.
+      intros NR k a b (c & c' & Ha & Hb & _).
+      destruct a as [e|q x]; [|exfalso; exact (NR c k q x Ha)].
+      destruct b as [e'|q x]; [exact I|exfalso; exact (NR c' k q x Hb)].
+    Qed.
+
+    Context (K_eq_dec : forall x y : K, {x = y} + {x <> y}).
+
+    Theorem token_contrib_recovery n ls (γ : @State K TS C) σ :
+      Covers TS prog meet ->
+      shadow_run K_eq_dec TS prog n (@init K TS C) ls (fun _ => None) = Some (γ, σ) ->
+      match fibers TS γ n with Some f => is_installed TS (life TS f) = false | None => True end ->
+      forall k, match binds TS γ k, σ k with
+                | Some b, Some s => Permutation (bst TS b) s
+                | None, None => True
+                | _, _ => False
+                end.
+    Proof.
+      intros HG HS Hn k.
+      exact (summary_recovery K_eq_dec TS prog meet n ls γ σ
+               token_contrib_revertible HG HS Hn k).
+    Qed.
+  End RecoveryCorollary.
 
   Theorem token_contrib_uniform_inverse : UniformInv TokenContrib.
   Proof.
@@ -334,10 +369,71 @@ Section Examples.
     @run ExampleService (Read 11 9) 99 [(11, contribution)] =
       Some ([(11, contribution)], id, Some RAbsent).
   Proof. split; reflexivity. Qed.
+
+  (** Both consumers depend on key 0 and contribute the same logical
+      entry. Core allocates their operation tokens independently. *)
+  Local Definition duplicate_table (c : nat) : @Component nat ExampleService nat :=
+    match c with
+    | 0 => mkComponent [] [0] (PProvide (Σ := ExampleService) 0 [] PDone) []
+    | S _ => mkComponent [0] []
+               (POp (Σ := ExampleService) 0 (Contribute contribution) (fun _ => PDone)) []
+    end.
+
+  Local Definition load_duplicates : list (@Label nat) :=
+    [OInsert 0; OInsert 1; OInsert 2;
+     LBegin 0; LStep 0; LStep 0;
+     LBegin 1; LStep 1; LStep 1;
+     LBegin 2; LStep 2; LStep 2].
+
+  Local Definition remove_first_consumer : list (@Label nat) :=
+    [ODispose 1; LLeave 1; LUndo 1; LUnloaded 1; LRemove 1].
+
+  Local Definition contribution_store (γ : @State nat ExampleService nat) :=
+    option_map (bst ExampleService) (binds ExampleService γ 0).
+
+  Example duplicate_table_covers_recovery :
+    Covers ExampleService duplicate_table
+      (contrib_meet nat nat nat Nat.eq_dec Nat.eq_dec Nat.eq_dec (fun _ => false) id).
+  Proof.
+    apply token_covers_no_read.
+    intros c k q x H.
+    assert (NoDone : ~ OpAt ExampleService k (Read q x) (@PDone nat ExampleService nat))
+      by (intros AtDone; inversion AtDone).
+    destruct c; cbn [duplicate_table body] in H; inversion H; subst;
+      try discriminate; apply NoDone; assumption.
+  Qed.
+
+  Example duplicate_contributions_have_distinct_core_tokens :
+    match run_labels Nat.eq_dec ExampleService duplicate_table
+            (@init nat ExampleService nat) load_duplicates with
+    | Some γ => contribution_store γ
+    | None => None
+    end = Some [(5, contribution); (4, contribution)].
+  Proof. vm_compute. reflexivity. Qed.
+
+  (** The shadow skips the first consumer's operation and inverse. The
+      real run removes that consumer and leaves the second one installed. *)
+  Example duplicate_contributions_recover_in_core :
+    match shadow_run Nat.eq_dec ExampleService duplicate_table 1
+            (@init nat ExampleService nat) (load_duplicates ++ remove_first_consumer)
+            (fun _ => None) with
+    | Some (γ, σ) =>
+        contribution_store γ = Some [(5, contribution)] /\
+        σ 0 = Some [(5, contribution)] /\
+        fibers ExampleService γ 1 = None /\
+        match fibers ExampleService γ 2 with
+        | Some f => is_installed ExampleService (life ExampleService f) = true
+        | None => False
+        end
+    | None => False
+    end.
+  Proof. vm_compute. repeat split; reflexivity. Qed.
 End Examples.
 
 Print Assumptions token_contrib_well_behaved.
 Print Assumptions token_contrib_revertible.
+Print Assumptions token_covers_no_read.
+Print Assumptions token_contrib_recovery.
 Print Assumptions token_contrib_uniform_inverse.
 Print Assumptions fresh_tokens_preserve_unique_ownership.
 Print Assumptions withdraw_preserves_unique_ownership.
@@ -347,3 +443,6 @@ Print Assumptions token_read_keeps_logical_private_isolation.
 Print Assumptions concrete_tokens_break_token_irrelevance.
 Print Assumptions stale_withdrawal_is_not_a_logical_inverse.
 Print Assumptions token_write_commutes_with_read_iff_invisible.
+Print Assumptions duplicate_table_covers_recovery.
+Print Assumptions duplicate_contributions_have_distinct_core_tokens.
+Print Assumptions duplicate_contributions_recover_in_core.

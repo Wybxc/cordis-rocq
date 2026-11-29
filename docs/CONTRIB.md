@@ -75,7 +75,10 @@ Res := RAbsent | ROne (t : Tag) (v : V) | RConflict
 **执行令牌与逻辑标记。** [`TokenContrib.v`](../theories/Services/TokenContrib.v) 为每份存活贡献保存独立的执行令牌。
 写入拒绝已经占用的令牌，逆只撤回自己的令牌，所以相等的逻辑条目也可分别撤回。擦除执行令牌后保留逻辑标记、值和重数。
 成功的操作投影到 `Contrib`；在令牌唯一且对应条目仍存活时，撤回也投影到 `Contrib` 的逆，按置换比较。
-合流使用擦除后的服务；物理等价保留令牌，因此对物理服务的 `TokIrr` 有反例。
+`ContribConf.v` 的合流定理适用于抽象服务 `Contrib`。`TokenContrib` 的状态等价保留令牌，文件给出了 `TokIrr` 的反例。
+`token_contrib_recovery` 直接对 `TokenContrib` 应用恢复定理。`token_covers_no_read` 只要求启动程序不执行 `Read`，允许多个 fiber 贡献同一条目。
+这里证明的投影限于单次成功操作和满足前提的逆。带有生命周期前提的单步与整段执行投影由下游 [`TokenErasure.v`](https://github.com/Wybxc/cordis-lint/blob/d195d3ae66d82360d13bb7d0a3e039f804f93e0e/verification/rocq/TokenErasure.v) 和 [`TokenErasureTrace.v`](https://github.com/Wybxc/cordis-lint/blob/d195d3ae66d82360d13bb7d0a3e039f804f93e0e/verification/rocq/TokenErasureTrace.v) 分别建立。
+`duplicate_contributions_recover_in_core` 计算卸载一方后的实际状态与影子状态，两边都保留另一方的贡献及其令牌。
 
 **插件剩下的义务：启动期不读别人的贡献。** `Read` 与别的 fiber 的 `Contribute` 不可交换：读到的表取决于对方是否已经贡献。这与审计里的 C5 (启动期不读有序分发的结果) 同源，也是 free-search"复用"别人路由的形状。所以相遇关系取
 
@@ -266,4 +269,4 @@ DSH_HOST=dsh-host-contrib sh run.sh whale-contrib scenarios/whale.json dsh-whale
 3. **`chain_perm` 要求全序。** 两个条目在 (优先级, 标记, 值的键) 上完全相同时，它们是同一个组件的两次相同贡献，排序结果仍唯一。但"值的键"在宿主里要能比较，处理器函数本身不可比较，需要用登记时给的名字。
 4. **与 `Registry` 的关系。** `Registry` 的"先到者生效"不是置换不变的，所以 `Registry` 不是贡献键的特例。两者会长期并存：现有的 owned 登记 (`tools.register`) 满足 `Registry` 的前提即可，贡献键给想要"按构造合流"的宿主一个更强的选项。
 5. **键层面的推广。** 若把 `PProvide` 的冲突也改成"候选都挂着，按优先级确定一个"，`dshRemote` 一类问题也能按构造合流。这需要改演算的绑定规则，与本文分开做。
-6. **恢复层的前提能否弱化到"操作发生之后"。** 合流层用的 `RevAfter` 只在操作已经发生的状态上要求独立；恢复层的 `RevertIndep` 要求在任意状态上独立，于是贡献键要排除两个 fiber 贡献同一条目 (见 E6b)。若核心的恢复定理只需要 `RevAfter` 那样的前提，这个限制就可以去掉，`Listeners` 也能得到恢复层的推论。这是对核心的改动，影响面需要单独评估。
+6. **其他服务的恢复前提能否弱化到"操作发生之后"。** 合流层用的 `RevAfter` 只在操作已经发生的状态上要求独立。恢复层的 `RevertIndep` 要求在任意状态上独立，所以按值撤回的抽象 `Contrib` 使用 `contrib_rev`。按令牌撤回的 `TokenContrib` 已经在 `contrib_meet` 下满足原有恢复定理。核心恢复定理能否改用 `RevAfter`，以及这是否足以支持 `Listeners`，仍待单独评估。
