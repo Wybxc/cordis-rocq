@@ -53,6 +53,29 @@ semantics under its original service hypotheses. invocation_lifecycle_terminates
 uses IntersectLive's bounded and ranked lifecycle termination once external
 inputs stop.
 
+## Holds across accepted inputs
+
+[InvocationHolds.v](../theories/Ext/InvocationHolds.v) ties the admission record
+and the lifetime guard to the actual Core fiber.
+
+- `recorded_admission_opens_physical_pin` associates the recorded pair with the
+  fresh installed child and its captured view at admission.
+- `unconfirmed_step_preserves_pin` preserves that child's parent, installed
+  status, unset disposal flag, and exact view across accepted inputs other than
+  `Confirm` for that child. This includes successful and failing native
+  `LStep` operations, admission of other children, and confirmation of other
+  children. The step uses Core well-formedness and actual spawn ownership.
+- `unconfirmed_prefix_preserves_pin` derives those invariants from a reachable
+  Intersect state and the existing bounded-body hypothesis. For every accepted
+  finite continuation before confirmation, `unconfirmed_prefix_keeps_exact_provider`
+  proves that each captured key still has the same provision identifier and an
+  installed provider, using Core's `provider_outlives` theorem.
+- `owner_cleanup_requires_physical_absence` checks an accepted ordinary owner
+  retirement step against actual fiber absence for every recorded child. The
+  check still applies after confirmation while the child is being removed.
+
+These are safety statements about the modeled fibers and provision bindings.
+
 Confirmations are external input in this draft. A stopped host may leave an
 invocation pending, so accessibility of lifecycle steps alone gives no drain
 progress. The example's lookup explains why general dispatch needs authenticated
