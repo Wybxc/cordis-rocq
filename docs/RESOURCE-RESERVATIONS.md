@@ -97,3 +97,20 @@ fibers record exactly one outcome for every journaled `IsAcq` token.
 Its endpoint has the same premises as `Resource.all_unloaded`. The
 compensation results above cover successful acquisitions whose reservation
 detached before any native journal entry.
+
+## One outcome per successful reservation
+
+[ResourceReservationOutcome.v](../errors/theories/ResourceReservationOutcome.v)
+uses the accepted acquisition history to count each late success and
+compensation receipt for its reservation slot. A live success assigns its
+slot a unique tagged native journal token, and every tagged native journal
+token belongs to exactly one committed slot. A detached success uses
+only its compensation receipts.
+
+After all native fibers uninstall, a successful reservation has exactly one
+release or leak across the native outcome log and the compensation receipts,
+or has zero outcomes with compensation still owed or in progress. This
+uses the native counting theorem from the companion exact-outcomes change.
+A computed example reaches an empty native fiber table with a native leak
+and a detached release. It also checks the preceding state while the same
+detached compensation is still in progress.
