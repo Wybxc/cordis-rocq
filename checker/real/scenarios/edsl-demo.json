@@ -1,0 +1,48 @@
+[
+ { "op": "settle" },
+ { "op": "fibers", "id": "edsl-demo", "label": "装上后" },
+ { "op": "routes", "prefix": "/edsl-demo", "label": "装上后" },
+ { "op": "get", "path": "/edsl-demo/a", "label": "装上后" },
+ { "op": "tools", "names": ["edsl_demo_echo"], "label": "装上后" },
+
+ { "op": "disable", "id": "edsl-demo" },
+ { "op": "settle" },
+ { "op": "routes", "prefix": "/edsl-demo", "label": "停用后" },
+ { "op": "get", "path": "/edsl-demo/a", "label": "停用后" },
+ { "op": "tools", "names": ["edsl_demo_echo"], "label": "停用后" },
+
+ { "op": "squat", "path": "/edsl-demo/b" },
+ { "op": "enable", "id": "edsl-demo" },
+ { "op": "settle" },
+ { "op": "fibers", "id": "edsl-demo", "label": "第 2 条路由撞名后启用" },
+ { "op": "routes", "prefix": "/edsl-demo", "label": "第 2 条路由撞名后启用" },
+ { "op": "get", "path": "/edsl-demo/a", "label": "第 2 条路由撞名后启用" },
+ { "op": "tools", "names": ["edsl_demo_echo"], "label": "第 2 条路由撞名后启用" },
+
+ { "op": "unsquat", "path": "/edsl-demo/b" },
+ { "op": "disable", "id": "edsl-demo" },
+ { "op": "settle" },
+ { "op": "enable", "id": "edsl-demo" },
+ { "op": "settle" },
+ { "op": "fibers", "id": "edsl-demo", "label": "撤掉占位, 停用再启用" },
+ { "op": "routes", "prefix": "/edsl-demo", "label": "撤掉占位, 停用再启用" },
+ { "op": "tools", "names": ["edsl_demo_echo"], "label": "撤掉占位, 停用再启用" },
+
+ { "op": "disable", "id": "webserver" },
+ { "op": "settle" },
+ { "op": "fibers", "id": "edsl-demo", "label": "webServer 停用后" },
+ { "op": "tools", "names": ["edsl_demo_echo"], "label": "webServer 停用后" },
+ { "op": "enable", "id": "webserver" },
+ { "op": "settle" },
+ { "op": "wait", "ms": 2000 },
+ { "op": "fibers", "id": "edsl-demo", "label": "webServer 重新启用后" },
+ { "op": "routes", "prefix": "/edsl-demo", "label": "webServer 重新启用后" },
+ { "op": "get", "path": "/edsl-demo/b", "label": "webServer 重新启用后" },
+ { "op": "tools", "names": ["edsl_demo_echo"], "label": "webServer 重新启用后" },
+
+ { "op": "disable", "id": "edsl-demo" },
+ { "op": "settle" },
+ { "op": "routes", "prefix": "/edsl-demo", "label": "最后停用后" },
+ { "op": "tools", "names": ["edsl_demo_echo"], "label": "最后停用后" },
+ { "op": "done" }
+]

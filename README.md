@@ -65,6 +65,8 @@ sh build.sh
 | `Observe.v` | observational equivalence: indistinguishability is the coarsest admissible equivalence (§3.3.2) |
 | `Services/Registry.v`, `Services/EventBus.v` | a name-keyed registry; an ordered event bus with tokens |
 | `Services/RegistryConf.v`, `Services/Listeners.v` | the registry under the confluence hypotheses; listener registration up to order |
+| `Services/FrozenContrib.v` | frozen reads and a contribution bag with bundled confluence hypotheses |
+| `Examples/LiveReadSchedules.v` | a checked startup scheduling counterexample for live contribution reads |
 | `Calculus.v` | the lifecycle calculus: programs, fibers, bindings, the step function |
 | `Examples/Basic.v` | computed runs |
 | `Preservation.v` … `Termination.v` | well-formedness, ordering, recovery, progress, termination |
@@ -73,6 +75,7 @@ sh build.sh
 | `StateInv.v`, `Episode.v` | confluence parts 1–2: the single-run invariant; ideal traces |
 | `StateConf.v`, `SpawnConf.v` | confluence parts 3–4: service states without spawn; systems with spawn |
 | `Dynamic.v` | confluence part 5: orchestration interleaved with lifecycle steps; static assembly |
+| `CatalogExtension.v` | exact Core prefix replay across catalog additions outside a slice closed under startup spawns and reactions; replay across a single catalog switch |
 | `Runtime.v` | runtime effects: a reaction is a child fiber; disposing it is exact |
 | `Compose.v` | bundled service hypotheses, the generic confluence theorem, sums of services |
 | `Bridge.v` | §3 to §4: §3.1 read up to ≃ and partially; programs as effect functions (⟦·⟧); key commutativity (Def 44) implies the calculus's hypotheses |
@@ -108,6 +111,7 @@ sh build.sh
 | Confluence with spawn, up to renaming | `SpawnConf.v`: `spawn_confluence` (conclusion `Agree`) |
 | Final states with corresponding roots agree, however reached | `SpawnConf.v`: `final_agree` (conclusion `AgreeL`) |
 | Confluence under interleaved orchestration; agreement with static assembly (Thm 80) | `Dynamic.v`: `dynamic_confluence`, `dynamic_agree`, `static_assembly` |
+| Conservative Core catalog extension, with a computed continuation-spawn and reaction example | `CatalogExtension.v`: `catalog_run`, `catalog_switch`, `catalog_quiet`; `Examples/CatalogSwitch.v` |
 | Confluence from bundled hypotheses; sums | `Compose.v`: `service_confluence`, `sum_hyps` |
 | Independence asked only of operations two fibers may perform at one key (Thms 45, 47) | `Recovery.v`: `CoPair`, `Hind`; `ServiceSeq.v`: `replay_shuffle_ex`, `replay_blocks` |
 | Operations at distinct keys are independent (Thm 45) | `Bridge.v`: `distinct_keys` |
@@ -125,6 +129,7 @@ sh build.sh
 | Registry: registrations, and lookups that cannot meet a registration of the same name, meet every confluence hypothesis | `Services/RegistryConf.v`: `registry_hyps` |
 | Listener registration, up to order | `Services/Listeners.v`: `listeners_hyps`, `listeners_confluence` |
 | Ordered event bus: registrations do not commute; unregister-by-callback is not an inverse | `Services/EventBus.v`: `on_not_commute`, `on_by_callback_not_witnessed` |
+| Exact contribution ownership and recovery with equal contributions, plus operation-level refinement of the logical bag | `Services/TokenContrib.v`: `token_contrib_recovery`, `accepted_run_erases_to_contrib`, `live_undo_refines_yielded_logical_inverse` |
 | Registry and listeners together | `Examples/Composed.v`: `composed_confluence` |
 | The two tiers are independent: registry meets both; listeners are confluent but revertible only for distinct callbacks; a variable store is revertible but confluent for no relation | `Services/Tiers.v`: `registry_revertible`, `registry_confluent`, `listeners_not_revertible`, `listeners_revertible`, `listeners_confluent`, `store_revertible`, `store_not_confluent` |
 

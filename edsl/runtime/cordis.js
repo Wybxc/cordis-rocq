@@ -1,0 +1,232 @@
+"use strict";
+// cordis.js — 把 EDSL 生成的插件放到真实的 Cordis 上运行(适配层)。
+//
+// 生成的插件与 rt.js 用同一种形状:{ name, inject, optional, provide, body },body 是交出指令 I.* 的生成器。
+// toCordis(plugin) 把它变成 Cordis 插件 { name, inject, apply },不引用 Cordis 本身,只用 apply 收到的 ctx。
+//
+// Cordis 与演算的差别(docs/EDSL.md 第 2 节)在这里这样处理:
+//
+//   - 撤销按 LIFO 串行。Cordis 卸载 fiber 时用 Promise.all 并发执行 fiber 上登记的 disposer(差异 e)。
+//     所以 apply 交出的第一项是唯一的 fiber 级 disposer,它按逆序逐项 await 适配层自己维护的撤销栈 acc。
+//     ctx.provide、ctx.plugin、ctx.on 会把自己的 disposer 登记到 fiber 上,适配层立即把它摘下(detach),
+//     改放进 acc。这是适配层唯一碰 Cordis 内部(fiber._disposables)的地方。
+//   - 每个操作是一个原子步。apply 返回 async 生成器,每执行一条指令就交出一次;Cordis 在两次迭代之间
+//     检查 epoch,target 变了就停下(放弃加载),已登记的撤销照常执行。
+//   - 守卫。Cordis 卸载提供者之前先等全部依赖者卸载(fiber.ts 的 _unload),与演算的 held 相同。
+//   - 只能访问声明过的键。读写都按插件声明的 inject/optional/provide 解析,未声明即失败。
+//   - 可选依赖。Cordis 没有可选依赖。有可选依赖的插件变成一个外壳 fiber:它只 inject 必需依赖,
+//     监视可选依赖的提供者是否 Active,按在场集 S spawn 内层 fiber(inject 必需依赖 ∪ S);S 变了就
+//     dispose 内层,按新的 S 重新 spawn。这就是 Ext/Optional.v 的"在场集变化时一律重载",只是重载的
+//     是内层 fiber,外壳本身一直 Active。
+//
+// 服务有两种:
+//   - EDSL 自己的服务只有贡献模型一种形状(docs/OPLIB.md):键 k 的服务值是 Binding,冻结部分 F 加贡献
+//     多重集 C,在 Cordis 中的服务名是 svc(k)。
+//   - 宿主端口:键 k 对应宿主已有的服务(如 dsh 的 tools、webServer),由 definePort 声明。put 落到宿主的
+//     登记 API 上,登记返回的 disposer 收进撤销栈:宿主经调用者的 ctx.effect 登记的(owned)从 fiber 上
+//     摘下,只返回裸 disposer 的(bare,如 webServer.register)本来就不归任何 fiber,收进来之后同样随
+//     卸载、中途失败与放弃加载撤销。宿主拒绝登记(如重名)时抛错,即演算中被拒的操作,加载失败。
+//     端口没有冻结部分,不能 read;EDSL 插件也不能 provide 端口键。
+// 贡献与提供的值经 rt.js 的 seal 包装,撤销时作废(宿主缓存的闭包随之失效)。
+
+const { I, payload, freeze, seal } = require("./rt.js");
+
+const svc = (k) => "edsl_" + String(k).replace(/[^A-Za-z0-9_]/g, "_");
+
+class Binding {
+  constructor(F) { this.F = F; this.C = []; }
+}
+
+// 宿主端口:key -> { service: 宿主的服务名, put(service, value, ctx) -> disposer }
+const ports = new Map();
+function definePort(key, port) { ports.set(key, port); }
+// 键在 Cordis 中的服务名
+const cname = (k) => ports.get(k)?.service ?? svc(k);
+
+// 观察钩子:只供测试(difftest 的 edsl 写法)记录事件,默认什么也不做。
+// observe(event, ctx, key, value):event 为 put / unput(贡献生效 / 撤回之后)、provide(提供之后)。
+const hooks = { observe: () => {} };
+
+// 外部资源的去向,与 rt.js 的 Manager.resources() 相同(errors/Resource.v)
+const resources = { next: 0, held: new Set(), released: [], leaked: [] };
+
+// ctx.provide/ctx.plugin/ctx.on 返回的 disposer 已登记在 fiber 上;摘下来,由 acc 负责
+function detach(ctx, dispose) {
+  ctx.fiber._disposables.delete(dispose);
+  return dispose;
+}
+
+// 一次加载:按顺序执行指令,撤销项压入 acc(表头是最近的一项)
+function makeApply(plugin, present) {
+  const inject = [...plugin.inject, ...present];
+  // 箭头函数:普通 function 会被 Cordis 当成类(isConstructor),用 new 调用
+  return (ctx) => {
+    return (async function* () {
+      const acc = [];
+      let dead = false;
+      yield async () => {
+        dead = true;
+        while (acc.length) {
+          const undo = acc.shift();
+          try { await undo(); } catch (e) { ctx.logger.error(e); }
+        }
+      };
+
+      const binding = (key, own) => {
+        if (inject.includes(key)) return ports.has(key) ? { port: ports.get(key), service: ctx[cname(key)] } : ctx[svc(key)];
+        if (plugin.optional.includes(key)) return undefined; // 不在场的可选依赖
+        if (plugin.provide.includes(key)) return own;
+        throw new Error(`undeclared key ${key}`);
+      };
+      const owned = new Map(); // 本 fiber 提供的键 -> Binding
+
+      const exec = (ins) => {
+        switch (ins.op) {
+          case "read": case "readOpt": {
+            const b = binding(ins.key, owned.get(ins.key));
+            if (!b) {
+              if (ins.op === "readOpt") return null;
+              throw new Error(`cannot resolve ${ins.key}`);
+            }
+            if (b.port) throw new Error(`host port ${ins.key} cannot be read`);
+            return b.F;
+          }
+          case "put": {
+            const b = binding(ins.key, owned.get(ins.key));
+            if (!b) throw new Error(`cannot resolve ${ins.key}`);
+            const cell = { revoked: false, who: `${plugin.name} put ${ins.key}` };
+            if (b.port) {
+              const undo = b.port.put(b.service, seal(ins.value, cell), ctx);
+              detach(ctx, undo); // owned 的从 fiber 上摘下;bare 的本来就不在 fiber 上
+              hooks.observe("put", ctx, ins.key, ins.value);
+              acc.unshift(async () => {
+                await undo();
+                cell.revoked = true;
+                hooks.observe("unput", ctx, ins.key, ins.value);
+              });
+              return undefined;
+            }
+            const entry = { value: seal(ins.value, cell) };
+            b.C.push(entry);
+            hooks.observe("put", ctx, ins.key, ins.value);
+            acc.unshift(() => {
+              b.C = b.C.filter((e) => e !== entry);
+              cell.revoked = true;
+              hooks.observe("unput", ctx, ins.key, ins.value);
+            });
+            return undefined;
+          }
+          case "provide": {
+            if (!plugin.provide.includes(ins.key) || ports.has(ins.key)) throw new Error(`EConflict ${ins.key}`);
+            const cell = { revoked: false, who: `${plugin.name} provide ${ins.key}` };
+            const b = new Binding(seal(ins.value, cell));
+            const withdraw = detach(ctx, ctx.provide(svc(ins.key), b)); // 键已被占用时抛错,即 EConflict
+            owned.set(ins.key, b);
+            hooks.observe("provide", ctx, ins.key, b);
+            acc.unshift(async () => { await withdraw(); cell.revoked = true; owned.delete(ins.key); });
+            return undefined;
+          }
+          case "spawn": {
+            const child = ctx.plugin(toCordis(ins.plugin));
+            const dispose = detach(ctx, child.dispose);
+            acc.unshift(() => dispose());
+            return undefined;
+          }
+          case "on": {
+            const react = {
+              name: `${plugin.name}/on:${String(ins.event)}`, inject, optional: [], provide: [],
+              body: null,
+            };
+            const off = detach(ctx, ctx.on(ins.event, (arg) => {
+              if (dead) return;
+              const child = ctx.plugin(toCordis({ ...react, body: () => ins.handler(freeze(arg)) }));
+              const dispose = detach(ctx, child.dispose);
+              acc.unshift(() => dispose());
+            }));
+            acc.unshift(() => off());
+            return undefined;
+          }
+          case "resource": {
+            const h = ins.mod.acquire(...ins.args);
+            const token = resources.next++;
+            resources.held.add(token);
+            acc.unshift(() => {
+              resources.held.delete(token);
+              try {
+                ins.mod.release(h);
+                resources.released.push(token);
+              } catch (e) {
+                resources.leaked.push({ token, who: plugin.name, why: String(e?.message ?? e) });
+              }
+            });
+            return undefined;
+          }
+          case "fail":
+            throw new Error(ins.why);
+          default:
+            throw new Error(`bad instruction ${ins.op}`);
+        }
+      };
+
+      const gen = plugin.body();
+      let last;
+      while (true) {
+        const r = gen.next(last);
+        if (r.done) return;
+        last = exec(r.value);
+        yield; // 一条指令一次迭代,Cordis 在下一次 next 之前检查 epoch
+      }
+    })();
+  };
+}
+
+// 有可选依赖的插件:外壳按在场集 spawn 内层
+function makeShell(plugin) {
+  return (ctx) => {
+    let cur = null, curSet = null, queue = Promise.resolve(), dead = false;
+    const presentSet = () => plugin.optional.filter((k) => ctx.get(cname(k)) !== undefined);
+    const same = (a, b) => a.length === b.length && a.every((k, i) => k === b[i]);
+    // 换内层是一串异步动作,排成队列;外壳卸载时先停队列,再卸载当前的内层。
+    // 内层的 disposer 从外壳 fiber 上摘下,只由这里负责,否则外壳卸载后排队的任务还可能再 spawn 一个。
+    const sync = () => {
+      queue = queue.then(async () => {
+        if (dead) return;
+        const s = presentSet();
+        if (curSet && same(s, curSet)) return;
+        if (cur) { const c = cur; cur = null; await c(); }
+        if (dead) return;
+        curSet = s;
+        const inner = ctx.plugin({ name: plugin.name, inject: [...plugin.inject, ...s].map(cname), apply: makeApply(plugin, s) });
+        cur = detach(ctx, inner.dispose);
+      }).catch((e) => ctx.logger.error(e));
+    };
+    ctx.on("internal/service", sync);
+    ctx.on("internal/status", sync);
+    sync();
+    return async () => {
+      dead = true;
+      await queue;
+      if (cur) { const c = cur; cur = null; await c(); }
+    };
+  };
+}
+
+const cache = new WeakMap();
+function toCordis(plugin) {
+  let p = cache.get(plugin);
+  if (!p) {
+    p = plugin.optional.length
+      ? { name: plugin.name, inject: plugin.inject.map(cname), apply: makeShell(plugin) }
+      : { name: plugin.name, inject: plugin.inject.map(cname), apply: makeApply(plugin, []) };
+    cache.set(plugin, p);
+  }
+  return p;
+}
+
+// 观察:键 k 当前的贡献(提供者 Active 时),与 rt.js 的 Manager.contributions 相同
+function contributions(ctx, key) {
+  const b = ctx.get(svc(key));
+  return b ? b.C.map((e) => e.value) : null;
+}
+
+module.exports = { I, payload, toCordis, contributions, resources, svc, hooks, Binding, definePort };

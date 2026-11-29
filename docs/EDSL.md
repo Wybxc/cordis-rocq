@@ -174,7 +174,8 @@ Racket 桩,分析器当作未知。载荷若捕获 `ctx`、碰 `globalThis` 或�
 可信基于是成为:垫片 + 生成器 + 载荷,载荷的义务是**工厂与模块顶层无外部效应、`release` 逆 `acquire`**。
 `release` 失败时的语义已在 `errors/Resource.v` 中定下:受管状态照常撤销,外部资源记为泄漏,只作诊断,
 不标在 fiber 上;无论哪些释放失败,核心定理在 S 上照样成立,且没有静默的泄漏(`rinv_reachable`、`all_unloaded`)。
-垫片目前把 `release` 的异常直接吞掉,没有记录,见第 12 节。
+垫片按此实现(2026-11-29):`release` 抛错时记入 `leaked`,fiber 照常卸载;`Manager.resources()` 给出仍持有、
+已释放、已泄漏三类。
 剩下演算说不了的只有闭包本身做得对不对,那本不是生命周期演算的事。调用期的效应若需要管理(如 `exec` 启动子进程),
 下一步是给闭包一个随插件卸载而关闭的作用域,在其中获取的资源一并释放;尚未实现。
 
@@ -254,8 +255,14 @@ Rocq 证的是演算,生成的 JS 在真实 Cordis 上的行为与演算之间�
 
 演算与真实 Cordis 之间的差分测试已经有了(`difftest/`):从 `Calculus.v` 抽取 `step`,把 Cordis 上记下的
 事件序列逐步重放,插件可以写成 async 生成器,即 EDSL 的写法。它测的是 Cordis ⊆ 演算,插件由规格生成,
-不经 EDSL。EDSL 一侧还差两环:`rt.js` 与抽取的 `step` 在落定粒度上对拍(research/README.md 课题 6),
-以及 EDSL 生成的插件经适配层在真实 Cordis 上运行。
+不经 EDSL(下面的 edsl 写法除外)。
+
+EDSL 程序经适配层(`edsl/runtime/cordis.js`,10.5)在真实 Cordis 上运行的对拍也已经做了(`DIFFTEST_STYLE=edsl`):
+除了宿主层的差异 c,与演算全部一致,差异 e 消失。
+
+`rt.js` 与抽取的 `step` 的对拍也已经做了(`difftest/rt/`,2026-11-29,research/README.md 课题 6):同一组用例
+在 `rt.js` 上运行,每走一步就在演算上走对应的标签并比较状态,粒度比落定细。服务实例是贡献多重集
+(`Services/Listeners.v`)。结果与发现的 bug 见 difftest/README.md "rt.js 对拍"。
 
 ## 9. 要做的事
 
@@ -265,10 +272,10 @@ Rocq 证的是演算,生成的 JS 在真实 Cordis 上的行为与演算之间�
 |---|---|---|
 | 1 | 定签名:贡献模型的 `Read`/`Put`、`Provide`、`Spawn`、`on`、`if/r`/`case/r`、`resource`、`js` 载荷 | 原型完成(第 10 节);要跟上演算的部分见第 12 节 |
 | 2 | Racket 实现:`#lang cordis`、`define-plugin`、四个解释(JS 生成、演算执行、静态分析、初始 AST) | 三个解释完成,另有 OCaml 版;演算执行的解释没有做 |
-| 3 | 写垫片 `rt`(手写版) | 完成,与 errors/、keys/ 的不一致见第 12 节 |
+| 3 | 写垫片 `rt`(手写版) | 完成;已补上 restart、失败按视图记录、释放失败的记录,与 keys/、贡献键的不一致见第 12 节 |
 | 4 | 演算扩展可选依赖,重做合流证明(Rocq) | 完成(EXTENSIONS.md E1a–E1e) |
-| 5 | 第一批改写:dsh-windows-mcp、dsh-whale-widget。它们主要是路由加工具,而它们的 bug 正是 (d) 类泄漏,最能检验 `resource` 与语言的实际可用性 | 未开始;需要先有 Cordis 适配层 |
-| 6 | 差分测试 | 演算对 Cordis 已有(`difftest/`);`rt.js` 对抽取的 `step`、EDSL 插件在 Cordis 上都未做(第 8 节) |
+| 5 | 第一批改写:dsh-windows-mcp、dsh-whale-widget。它们主要是路由加工具,而它们的 bug 正是 (d) 类泄漏,最能检验 `resource` 与语言的实际可用性 | 未开始;Cordis 适配层(10.5)与 tools、webServer 的端口(10.6)已有,演示插件已在真实宿主上跑过 |
+| 6 | 差分测试 | 演算对 Cordis 已有(`difftest/`);`rt.js` 对抽取的 `step` 已做(`difftest/rt/`);EDSL 程序经适配层在 Cordis 上已做(`DIFFTEST_STYLE=edsl`,第 8 节) |
 | 7 | 评估 Rocq → OCaml → JS 的运行时抽取 | 未尝试;`difftest/Extract.v` 已能把 `step` 抽到 OCaml,js_of_ocaml 已装好 |
 
 ## 10. 原型(2026-11-19)
@@ -320,15 +327,99 @@ dune 在 `/mnt/d` 上建不了 socket,构建目录要放在 Linux 文件系统�
 
 ### 10.4 没有做的
 
-- 垫片不在真实的 Cordis 上运行,`rt` 是一个独立的演算实现。Cordis 适配层还没有写。
-- 没有和演算做差分测试,测试直接检查 `rt` 上的性质。现在对照物应当用 `difftest/` 抽取的 `step`,
-  而不是 proto 的解释器(第 8 节)。
+- 垫片不在真实的 Cordis 上运行,`rt` 是一个独立的演算实现。(2026-11-29 已有 Cordis 适配层,见 10.5。)
+- 没有和演算做差分测试,测试直接检查 `rt` 上的性质。(2026-11-29 已补上:对照物是 `difftest/` 抽取的 `step`,
+  而不是 proto 的解释器,见第 8 节。)
 - 带谓词的贡献没有进语言,示例中的条件生效靠的是 view 解释贡献中的数据(`when` 字段)。
 - 异步初始化、载荷 lint、source map 没有做。载荷义务(5.2)目前没有任何检查。异步初始化的语义已定(6.2 第 4 条)。
 - 载荷闭包调用期的作用域(卸载时停止它发起的异步工作、释放它获取的资源)没有做。
 - Rocq → OCaml → JS 的运行时抽取没有尝试(js_of_ocaml 已装好)。
 
 以上截至 2026-11-22 原型提交时;之后原型没有改动,演算一侧的进展对它的要求见第 12 节。
+
+### 10.5 Cordis 适配层(2026-11-29)
+
+`runtime/cordis.js` 把生成的插件变成真实 Cordis 的插件:`toCordis(plugin)` 返回 `{ name, inject, apply }`,
+只用 `apply` 收到的 `ctx`,不引用 Cordis 本身。第 2 节表中的四处差别这样处理:
+
+| Cordis | 适配层 |
+|---|---|
+| `Promise.all` 并发执行 fiber 上的 disposer(差异 e) | `apply` 交出的第一项是唯一的 fiber 级 disposer,它按逆序逐项 `await` 适配层自己的撤销栈。`ctx.provide`、`ctx.plugin`、`ctx.on` 的 disposer 一登记就从 fiber 上摘下,放进撤销栈。这是唯一碰 Cordis 内部(`fiber._disposables`)的地方 |
+| 启动函数中可以任意 `await` | `apply` 返回 async 生成器,一条指令一次迭代;Cordis 在两次迭代之间检查 epoch,变了就放弃加载 |
+| 按回调身份注销 | 贡献是条目对象,撤销时按身份删掉这一项,值经 `seal` 包装、撤销即作废 |
+| `ctx.get` 可读任意服务 | 读写只按声明的 inject/optional/provide 解析;服务名是 `edsl_<键>` |
+
+守卫不用另做:Cordis 卸载提供者之前本来就先等全部依赖者卸载(`fiber.ts` 的 `_unload`)。
+
+**可选依赖。** Cordis 没有可选依赖。有可选依赖的插件变成外壳 fiber:只 inject 必需依赖,监视可选依赖的
+提供者是否 Active,按在场集 S spawn 内层 fiber(inject 必需依赖 ∪ S),S 变了就卸载内层、按新的 S 重新
+spawn。语义就是 Ext/Optional.v 的"在场集变化时一律重载",区别在于重载的是内层,外壳的状态只反映必需依赖。
+
+**测试**(`test/cordis.mjs`,`check.sh` 的最后一步)。在 dsh 自带的 Cordis 上跑 `test/run.js` 的各项:
+静态组装、50 个随机安装顺序(安装之间随机让出事件循环)终态相同、卸载 pet 等于没装过、可选依赖出现和消失时
+重载、反应随父 fiber 撤销、撤走提供者时级联卸载、卸载后闭包作废、释放失败记为泄漏、程序失败时已登记的
+效应撤销;外加一项 Cordis 本身不保证的:父 fiber 等子 fiber 移除之后,才撤销 spawn 之前的效应。12 项全部通过。
+最后这一项做过变异检查:把子 fiber 的 disposer 留在 Cordis 的 fiber 上(即用 Cordis 自己的并发卸载),
+子 fiber 释放资源时父 fiber 更早的贡献已经被撤掉,测试失败,即差异 e 在生成的插件上复现。
+
+写的时候遇到的两处:
+
+1. **`apply` 必须是箭头函数。** 普通 `function` 会被 Cordis 当成类,用 `new` 调用,返回的生成器被当作实例,
+   插件体一次也不运行,fiber 却照样 ACTIVE。difftest 的注释里记过同一件事。
+2. **外壳的换代任务要由外壳的 disposer 收尾。** 换内层是一串异步动作;最初内层的 disposer 留在外壳 fiber 上,
+   外壳卸载时排队的任务还可能再 spawn 一个内层,它的 disposer 登记在外壳已经清空的列表之后,永远不会执行,
+   每次装卸泄漏一个资源。现在外壳的 disposer 先停队列,再卸载当前内层,内层的 disposer 只由它负责。
+
+**还没有做的。**
+
+- ~~只在 Node 里直接加载 Cordis 源码运行,没有进 dsh 宿主;服务只有 EDSL 自己的贡献绑定。~~ 已有 dsh 服务端口,
+  并在真实宿主上跑过,见 10.6。
+- ~~适配层没有进对拍。~~ 已接进 `difftest/`(`DIFFTEST_STYLE=edsl`,同日):组件库写成 EDSL 程序,经适配层
+  在 Cordis 上运行,事件序列在以贡献多重集为服务的演算实例上重放。长度不超过 4 的 269 799 个用例中,
+  除了宿主层的差异 c(插入时不检查提供冲突,1 452 个,与其他写法相同),全部与演算一致;差异 e 在 fn、gen
+  写法下有 5 000 多个,这里为 0。变异检查见 difftest/README.md "EDSL 写法"。对拍用的插件是手写的 EDSL 程序
+  对象,不是 Racket/OCaml 前端生成的 JS,但两者形状相同,都经 `toCordis`。
+- 失败按视图记录(`ViewFail.v`)、restart 在适配层上沿用 Cordis 的行为:失败的 fiber 停在 FAILED,
+  依赖换了提供者也不重试(errors/DESIGN.md 第 2 节记的 Cordis 现状)。
+
+### 10.6 dsh 服务端口(2026-11-29)
+
+端口让 EDSL 的键直接对应宿主已有的服务(`cordis.js` 的 `definePort`;dsh 的端口在 `runtime/dsh.js`):
+
+| 键 | put 的值 | 落到 | 宿主的登记 |
+|---|---|---|---|
+| `tools` | `{ name, description, parameters, output, execute, when? }` | `tools.register(def, { when })` | owned:经调用者的 `ctx.effect`,同层重名抛错 |
+| `webServer` | `{ kind?, path, handler }` | `webServer.register(route)`,`kind` 默认 `exact` | bare:只返回裸 disposer,重名抛错 |
+| | `{ upgrade: path, handler }` | `webServer.registerUpgrade` | bare |
+| | `{ tapIndex: transform }` | `webServer.tapIndex` | bare |
+
+两种登记在适配层里一样处理:登记返回的 disposer 放进撤销栈,owned 的同时从 fiber 上摘下。于是 bare 登记
+也随卸载、中途失败和放弃加载按 LIFO 撤销。checker 的 A 类见证(先登记一批路由、最后才统一登记撤销,中途
+撞名就泄漏)和 R1(先做效应、后登记逆)在这种写法下写不出来。宿主拒绝登记时抛错,即演算中被拒的操作,
+加载失败并撤销已经登记的部分。端口没有冻结部分,不能 `read`;EDSL 插件也不能 `provide` 端口键。
+`tools.restrict` 要 agent 的作用域,属于交集生命期,还没有端口。
+
+**在真实宿主上的结果**(`edsl/dsh/demo/`,场景 `checker/real/scenarios/edsl-demo.json`,npm 发布版 dsh
+0.2.2-rc.5)。演示插件用 EDSL 写,登记两条路由和一个工具,载荷经 `I.lazy` 惰性构造:
+
+| 步骤 | 结果 |
+|---|---|
+| 装上 | ACTIVE;`/edsl-demo/*` 两条路由,GET 200;工具已登记 |
+| 停用 | 路由 0 条,GET 404;工具消失 |
+| 驱动占住第 2 条路由,再启用 | FAILED(`duplicate exact route "/edsl-demo/b"`);第 1 条路由已撤销,GET 404,表上只剩驱动的占位;工具未登记 |
+| 撤掉占位,停用再启用 | ACTIVE;两条路由,工具已登记 |
+| 停用 webServer | 插件 PENDING,工具随之撤销 |
+| 重新启用 webServer | 插件重新 ACTIVE;两条路由重新登记(新的处理器),GET 200;工具已登记 |
+| 最后停用 | 路由 0 条,工具 0 个 |
+
+第三行是与 checker 的 A 类插件(dshmarket、dsh-remote、dsh-whale-widget 等)对照的那一步:它们在同样的
+撞名下留着第 1 条路由,由已经失败的旧实例应答,直到宿主重启。
+
+写的时候遇到一处:演示插件的 `package.json` 声明了 `"type": "module"`,同目录下 CommonJS 写的载荷要用
+`.cjs` 扩展名,否则路由一被调用处理器就抛错(宿主答 400)。
+
+**还没有做的。** 演示插件是手写的程序对象,不是 Racket/OCaml 前端生成的;前端还不知道端口键(键检查
+只看 inject 列表,不区分端口)。第 9 节第 5 步的两个插件还没有改写。
 
 ## 11. 待定问题
 
@@ -348,11 +439,15 @@ dune 在 `/mnt/d` 上建不了 socket,构建目录要放在 Linux 文件系统�
 
 | 演算 | 现在的原型 | 要做的 |
 |---|---|---|
-| **失败按视图记录**(errors/DESIGN.md 第 1 节,`ViewFail.v`):target 不再是失败时的视图,失败自动清除,fiber 重新加载 | `rt` 的 `f.error` 一直留着,只有 `reset` 能清 | 垫片记下失败时的视图,target 变了就清除;测试加上 `core_diverges` 那样的反例 |
-| **资源释放失败**(`Resource.v`):S 照常撤销,记入 `leaked`,只作诊断 | `release` 的异常被吞掉,不记录 | 垫片维护 `released`/`leaked` 日志;测试检查"全部卸载后每个获取都已释放或记为泄漏" |
+| **失败按视图记录**(errors/DESIGN.md 第 1 节,`ViewFail.v`):target 不再是失败时的视图,失败自动清除,fiber 重新加载 | **已完成**:`rt.js` 在 `L-Unloaded` 时记下视图,Inactive 时按 `VClear` 清除失败;对拍的演算实例换成 `ViewFail.v` | — |
+| **资源释放失败**(`Resource.v`):S 照常撤销,记入 `leaked`,只作诊断 | **已完成**:`rt.js` 维护 `released`/`leaked`,`edsl/test/run.js` 检查释放失败时其余资源照常释放、每个获取都已释放或记为泄漏 | — |
 | **外部读取 `EExt`**(`Async.v`、`AsyncKind.v`) | 没有 | 签名加 `ext/r`;分析器对任意世界检查有界与完整提供(`ebounded_unfold`、`eadp_unfold`);失败报告区分外部拒绝、程序失败、操作失败 |
 | **键卫生**(keys/,K1–K3):提供的键默认只给子树,显式导出;私有键按实例区分;导出名有多个提供者时冲突是确定的值 | 键是全局名字;安装时同时提供即抛错,`provide` 冲突即 `EConflict` 失败 | 签名区分私有与导出、`Local` 与 `Global` 依赖;链接期检查改为按作用域;垫片实现名字解析与 `X-Divert`/`X-Leave` 的改绑 |
 | **贡献键**(CONTRIB.md,E6a–E6d):贡献带宿主填写的标记;私有名按 `(tag, name)` 区分,公开名冲突是确定的值;中间件链按规范次序 | `put` 往无标记的多重集里加;次序与冲突由 view 自己处理 | `put` 由垫片打标记;区分私有名与公开名;链式贡献按 `chain_perm` 的规范次序。谓词贡献(6.2 第 3 条)放进推导函数 |
 | **带参数的反应**(`Ext/Intersect.v`) | `on` 的处理器是静态的 | 可选:`on` 按事件载荷实例化子组件,支持交集生命期(6.3) |
 
-垫片的改动应当先于签名的改动做,并先做 `rt.js` 与抽取的 `step` 的对拍(第 8 节),这样上表每一行的改动都有对照物可测。
+垫片的改动应当先于签名的改动做,这样上表每一行的改动都有对照物可测。`rt.js` 与抽取的 `step` 的对拍已经有了
+(第 8 节),它找到并修掉了一处守卫的 bug:`_undo` 原先只在撤到 provide 那一项时才等依赖者,演算的 `held`
+要求整个卸载都等。上表各行要进对拍,需要相应的演算实例:失败按视图记录要从 `errors/ViewFail.v` 抽取,
+键卫生要从 `keys/Scoped.v` 抽取,贡献键要以 `Services/Contrib.v` 为服务。restart 已补上,含 restart 的用例
+已进对拍;失败按视图记录已按 `ViewFail.v` 对拍(difftest/README.md "rt.js 对拍")。

@@ -95,7 +95,7 @@ flowchart LR
 | A. 中途抛错后已登记的部分泄漏 | 2 (R1) | 13 | dsh-whale-widget、dshmarket、dsh-remote、dsh-connect-workbuddy、dsh-qqbot、dsh-windows-mcp、dsh-mobile-plugin、dsh-free-search、dsh-ops | 路由泄漏 5 个插件复现；free-search 不泄漏，但让出路由 (R3)；dsh-ops 的提示段复现 |
 | A′. 不注入故障，正常卸载就残留路由 | 2 (R1) | 2 | dsh-windows-mcp、dsh-mobile-plugin | 都复现 |
 | B. 卸载后进程级状态未恢复 | 0 (S3) / 2 (R2、R4) | 19 | dsh-whale-widget、dsh-session-superagent、dsh-cost-meter、ds-harness-remote、dsh-pet、dsh-prime-memory、dsh-im、dsh-mobile-plugin | 7 个复现；dsh-pet 的计时器不复现 |
-| C. 结果依赖服务的时机或安装次序 | 3 (C2、R3) | 16 | dsh-free-search、dshmarket、dsh-token-diet、ds-harness-remote、dsh-remote、dsh-mobile-plugin；ds-harness-remote + dsh-remote | 6 个插件都确认 (free-search 在 systemPrompt 与 webStartup 上确认)；dsh-mobile-plugin 的 2 个重启见证与 `dshRemote` 的次序依赖未复现 |
+| C. 结果依赖服务的时机或安装次序 | 3 (C2、R3) | 16 | dsh-free-search、dshmarket、dsh-token-diet、ds-harness-remote、dsh-remote、dsh-mobile-plugin；ds-harness-remote + dsh-remote | 5 个插件确认 (free-search 在 systemPrompt 与 webStartup 上确认)；dsh-mobile-plugin 的 2 个重启见证与 `dshRemote` 的次序依赖未复现 |
 
 B 类的 19 个见证中，11 个来自 dsh-prime-memory 同一个 `beforeExit` 监听器在每次重装或重启后累积。dsh-mobile-plugin 的 B 类残留在 A′ 的见证里一并出现，没有单独的见证。
 

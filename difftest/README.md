@@ -17,6 +17,7 @@ Cordis 都能走）不检查；只在 Cordis 落定时要求演算也走不动�
 ```sh
 sh run.sh 4                       # 长度不超过 4 的编排脚本, 约 27 万个用例, 半分钟
 DIFFTEST_STYLE=gen NAME=dsh-gen sh run.sh 4          # 插件写成 async 生成器
+DIFFTEST_STYLE=edsl NAME=edsl sh run.sh 4            # 插件写成 EDSL 程序, 经 edsl/runtime/cordis.js 运行
 CORDIS_ENTRY=/mnt/d/cordis/packages/core/src/index.ts NAME=upstream sh run.sh 4   # 上游 Cordis
 DIFFTEST_MUTANT=fifo NAME=mutant-fifo sh run.sh 3     # 种一个已知错误, 检查测试本身
 ```
@@ -32,12 +33,13 @@ coqc -Q theories Cordis difftest/Extract.v
 
 | 文件 | 内容 |
 |---|---|
-| `Extract.v` | 演算的实例（键、名字、值都是自然数，唯一的服务是 `Services/Registry.v` 的登记表，组件以编号命名），加上读状态的几个函数；抽取到 OCaml |
+| `Extract.v` | 演算的实例（键、名字、值都是自然数，唯一的服务是 `Services/Registry.v` 的登记表，组件以编号命名），加上读状态的几个函数；另有一个以 `Services/Listeners.v`（贡献多重集）为服务的实例，供 edsl 写法用；抽取到 OCaml |
 | `calc/calculus.ml` | 抽取结果：演算自己的 `step`，以及 `denabled`（当前能走的生命周期规则） |
 | `calc/replay.ml` | 重放驱动：把事件映射成标签，调 `step`，比较状态 |
 | `cordis/gen.mjs` | 组件库与编排脚本的枚举 |
 | `cordis/run.mjs` | 在 Cordis 上运行用例，记下事件和快照 |
 | `cordis/summarize.mjs` | 归组，挑最短见证 |
+| `ExtractRt.v`、`rt/` | 对 EDSL 的运行时 `edsl/runtime/rt.js` 做同样的事，比较粒度是单个标签，见下文"rt.js 对拍" |
 
 ## 怎样对应
 
@@ -162,6 +164,89 @@ DESIGN 第 2 节 e 条与 2.1 节记的正是这一点，上游的约定是"互�
 - 事件之间的中间状态不比较；比较的粒度是事件。restart 按它生效的时刻线性化（见上）。
 - 抽取用了 `ExtrOcamlNatInt`（`nat` 映射到 OCaml 的 `int`），这是标准的可信抽取，数值都很小。
 - 一处已知的说明性放宽（从未加载过的 fiber 被 dispose 时的 UNLOADING），见"比较什么"。
+
+## EDSL 写法（2026-11-29）
+
+`DIFFTEST_STYLE=edsl`：组件库的每个组件写成 EDSL 程序（`I.put`、`I.provide`、`I.spawn`、`I.fail`），经
+适配层 `edsl/runtime/cordis.js` 变成 Cordis 插件，在同一个 Cordis 上运行，事件序列用同一个 replay 判定。
+
+- **服务换成贡献多重集。** EDSL 的服务是贡献模型，`['op', k, x, v]` 写成 `put(k, x)`。轨迹以
+  `service listeners` 一行声明，replay 对这样的用例改用 `Extract.v` 中以 `Services/Listeners.v` 为服务的实例，
+  绑定的内容比较排序后的贡献。登记表的撞名在这里不再失败。
+- **事件来自适配层的观察钩子**（`hooks.observe`，只供测试）：贡献生效与撤回、提供；撤回服务仍由 store 的
+  Proxy 记下。
+- **中途动作同步执行。** 适配层的插件体是同步生成器，挂在 (c, j) 上的动作在交出第 j 条指令之前执行，不像
+  fn、gen 写法那样再让出一次事件循环。
+
+**结果。** 长度不超过 4，269 799 个用例，41 秒：
+
+| 写法 | 一致 | 差异 c | 差异 e |
+|---|---|---|---|
+| async 函数（fn） | 262 582 | 1 452 | 5 765 |
+| async 生成器（gen） | 262 936 | 1 452 | 5 411 |
+| EDSL 经适配层（edsl） | 268 347 | 1 452 | **0** |
+
+差异 c 是宿主层的事（插入时不检查提供冲突），插件怎么写都改不了，三种写法的用例完全相同。差异 e
+（父 fiber 在子 fiber 卸载完之前撤销更早的效应）在 edsl 写法下消失：适配层把子 fiber 的 disposer 从 Cordis
+的 fiber 上摘下，放进自己按 LIFO 串行执行的撤销栈。没有别的分歧，Cordis 落定时演算也总是静止。
+
+**变异检查。** 让适配层把子 fiber 的 disposer 留给 Cordis（即用 Cordis 自己的 `Promise.all`），长度 3 的
+13 310 个用例中多出 107 个差异 e 的分歧（`retire-early` 103 个，`undo-order` 4 个），最短见证
+`insert P, insert Sp, dispose #1`，与 fn 写法的差异 e 是同一个现象。
+
+## rt.js 对拍（2026-11-29）
+
+EDSL 生成的插件不跑在 Cordis 上，而是跑在手写的垫片 `edsl/runtime/rt.js` 上（[EDSL.md](../docs/EDSL.md)
+第 2 节）。这一节检查垫片本身：同样的组件库与编排脚本在 rt.js 上运行，轨迹在抽取的演算上重放。
+
+```sh
+sh rt/run.sh 3            # 长度不超过 3 的脚本, 每个用例按 4 个调度 (顺序与种子 1-3) 各跑一遍
+sh rt/run.sh 4 o,1        # 长度 4, 两个调度
+```
+
+改了演算之后在仓库根目录重新抽取（要先构建 `errors/`）：`coqc -Q theories Cordis -Q errors/theories CordisErr difftest/ExtractRt.v`。
+
+**与 Cordis 一侧的差别。**
+
+- **粒度是单个标签。** rt.js 本身逐步执行，`Manager.step` 走一步就是演算的一个标签（`begin` 即 `LBegin`，
+  `undo` 即 `LUndo`，`retire` 即 `LRetireChild`，等等，映射表见 `rt/replay.ml` 文件头），所以每一步之后都
+  比较 fiber 的状态、disposed 标记、每个键的提供者与贡献多重集；rt 落定时要求演算静止。不需要 Cordis 一侧的
+  线性化与说明性放宽。
+- **服务是贡献多重集。** rt.js 的服务只有贡献模型一种形状，于是演算实例换成 `Services/Listeners.v`
+  （状态是列表，按 `Permutation` 比较，驱动比较排序后的列表）：`['op', k, x, v]` 写成 `put(k, x)`，即
+  `POp k (LOn x)`。登记表的撞名（组件 Cx）在这里不再失败。rt.js 的读取（`read` 冻结部分 F）不入撤销栈，
+  演算的 `POp` 都入栈，所以测试程序不读。
+- **规则是 `errors/ViewFail.v` 的。** 状态多记每个 fiber 卸载时的视图，多一条 `VClear n`：失败的 fiber 的
+  target 不再是那个视图时清除失败（errors/DESIGN.md 第 1 节）。`VClear` 就是核心的 `O-Reset`，所以没有失败的
+  运行就是核心的运行。落定时的静止也包括 `VClear` 走不动。
+- **中途动作。** 生成器交出第 j 条指令之前记下 j，驱动在这个 fiber 下一次被调度之前执行挂在 (c, j) 上的动作。
+
+**结果。** 长度不超过 3 的脚本、4 个调度，共 44 096 次运行（跳过含 restart 的用例 2 286 个）。第一次运行有
+259 次分歧，都是同一类，即守卫：
+
+```
+insert C, insert Pw, dispose #1 @C:0     (Pw: provide k0, 在 k0 上 put 8)
+   ...
+   ev leave 1        Pw 开始卸载, C 还在加载, 它的视图解析 Pw 的 k0
+>> ev undo 1         rt 撤掉 Pw 的 put 8; 演算的 held 不允许: 还有已安装的 fiber 解析它的 provide
+```
+
+rt.js 只在撤到 provide 那一项时才查守卫，在那之前照样撤销同一个 fiber 更早的效应，依赖者于是面对一个撤了
+一半的提供者。演算的守卫 `held` 看整个累加器：只要还有依赖者，一项也不撤（Cordis 同样先等全部依赖者，再
+启动任何 disposer）。改为在 `_undo` 开头检查整个累加器之后，全部 44 096 次运行一致；长度 4、两个调度（顺序与种子 1）的
+387 416 次运行（跳过 76 091 个含 restart 的用例）也全部一致，约两分半钟。EDSL 自己的生命周期测试
+（`edsl/test/run.js`）照样通过。
+
+这是 EDSL.md 10.3 之后垫片中发现的第二个 bug，两次都在手写的逻辑与演算的规则对不上的地方。
+
+**之后的两处改动（同日）。**
+
+- rt.js 加了 `restart`（`O-Restart`）：加载中的放弃在途程序，Active 的离开，已 dispose 或不在这两个状态时
+  不生效。含 restart 的用例于是都进了对拍，长度不超过 3 的运行数从 44 096 增加到 53 240，全部一致。
+- 演算实例从核心换成 `ViewFail.v` 之后，旧的 rt.js 有 96 次分歧，都是同一类：rt 落定了，演算还能走
+  `VClear`。最短见证 `insert P, insert F, dispose #0 @F:0`：F 在 P 下失败，之后 P 被移除，F 的 target 已不是
+  失败时的视图，失败却一直留着。rt.js 改为在 `L-Unloaded` 时记下视图、在 Inactive 时按 `VClear` 清除失败
+  之后，53 240 次运行全部一致；长度 4、两个调度的 539 598 次运行（含 restart）也全部一致。
 
 ## 下一步
 
