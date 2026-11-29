@@ -1,0 +1,4 @@
+# 交集生命期的示例 (docs/EDSL.md 10.9): 每个 agent 都看不到演示插件 (edsl/dsh/demo) 的工具.
+- insert:
+    - id: edsl-gate
+      name: edsl-dsh-gate

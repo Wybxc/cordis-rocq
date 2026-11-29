@@ -21,17 +21,41 @@ const I = {
   put: (key, value) => ({ op: "put", key, value }),
   provide: (key, value) => ({ op: "provide", key, value }),
   spawn: (plugin) => ({ op: "spawn", plugin }),
-  on: (event, handler) => ({ op: "on", event, handler }),
+  // scope(可选):{ name, of, ports }。带作用域的反应(交集生命期,EXTENSIONS.md 第 3 节):子 fiber 按事件
+  // 载荷实例化(I-React n i e),另外依赖作用域实例的条目键 `${name}#${of(载荷)}`;处理器里 put 到 ports 中的
+  // 名字,落到这个条目上(演算的编码:Restrict a 依赖 entry a,在 a 的注册表里登记一项)。于是作用域实例
+  // 与插件任一方结束,效应都撤销;且守卫 held 保证效应撤销之前,作用域实例一项也不撤销。
+  on: (event, handler, scope = null) => ({ op: "on", event, handler, scope }),
   resource: (mod, args) => ({ op: "resource", mod, args }),
   fail: (why) => ({ op: "fail", why }),
   // 载荷闭包:加载时不运行任何载荷代码(连 require 也不做),宿主第一次调用时才构造。
   // 所以加载过程中载荷的效应为零,外部世界影响不了控制流;对它做条件判断只能得到常量
   // (函数恒为真,=== 恒为假)。
+  // 参数中的资源句柄(见 handle)在构造时换成资源本身。
   lazy: (p, args) => {
     let f = null;
-    return (...a) => (f ??= payload(p)(...args))(...a);
+    return (...a) => (f ??= payload(p)(...args.map(unwrap)))(...a);
   },
 };
+
+// 资源句柄:resource 指令的结果。句柄是不透明的冻结对象,不含资源的任何信息,只由程序决定
+// (哪次 resource 得到哪个句柄),所以把它交回程序不会让外部世界进入控制流。程序只能把它作为参数
+// 交给载荷(I.lazy 的参数、别的 resource 的参数),载荷在构造时取到资源本身。资源释放之后句柄作废,
+// 再构造即抛错。因为句柄只能在 resource 之后用到,用到它的 put 必然更晚入栈、更早撤销,
+// 所以闭包作废总在资源释放之前:这就是载荷闭包随插件卸载而关闭的调用期作用域(EDSL.md 5.2)。
+const handles = new WeakMap();
+function handle(value) {
+  const h = Object.freeze(Object.create(null));
+  handles.set(h, { value, live: true });
+  return h;
+}
+function release(h) { const e = handles.get(h); if (e) e.live = false; }
+function unwrap(a) {
+  const e = a !== null && typeof a === "object" ? handles.get(a) : undefined;
+  if (!e) return a;
+  if (!e.live) throw new Error("resource already released");
+  return e.value;
+}
 
 // 载荷:相对 edsl/ 目录解析。载荷只拿到参数,拿不到运行时。
 const root = path.resolve(__dirname, "..");
@@ -48,6 +72,7 @@ function freeze(x) {
 // 把值里的函数换成可撤销的包装。撤销对应的 put/provide 时作废,之后再调用就抛错,
 // 所以宿主缓存的闭包在插件卸载后也调不到。已经包过的函数再包一层:任一层作废即作废。
 function seal(x, cell) {
+  if (x !== null && typeof x === "object" && handles.has(x)) return x; // 资源句柄原样保留(可经 F 交给子 fiber)
   if (typeof x === "function") {
     const f = x;
     return function (...a) {
@@ -125,10 +150,15 @@ class Manager {
       for (const u of [...f.acc]) {
         if (u.kind !== "on" || u.event !== event) continue;
         const p = f.plugin;
-        const child = {
+        const a = freeze(arg);
+        let child = {
           name: `${p.name}/on:${event}`, inject: p.inject, optional: p.optional,
-          provide: [], body: () => u.handler(freeze(arg)),
+          provide: [], body: () => u.handler(a),
         };
+        if (u.scope) {
+          const key = `${u.scope.name}#${u.scope.of(a)}`;
+          child = { ...child, inject: [...p.inject, key], scope: { key, ports: u.scope.ports } };
+        }
         const m = this._add(child, f.id);
         f.acc.unshift({ kind: "spawn", child: m });
       }
@@ -221,12 +251,15 @@ class Manager {
         return `read ${ins.key}`;
       }
       case "put": {
-        const b = this._resolve(f, ins.key);
-        if (!b) return this._fail(f, `cannot resolve ${ins.key}`);
+        // 作用域端口:落到作用域实例的条目上,贡献记下端口名
+        const sc = f.plugin.scope && f.plugin.scope.ports.includes(ins.key) ? f.plugin.scope : null;
+        const key = sc ? sc.key : ins.key;
+        const b = this._resolve(f, key);
+        if (!b) return this._fail(f, `cannot resolve ${key}`);
         const token = this.fresh();
         const cell = { revoked: false, who: `${f.plugin.name} put ${ins.key}#${token}` };
-        b.C.push({ token, value: seal(ins.value, cell) });
-        f.acc.unshift({ kind: "put", key: ins.key, pid: b.pid, token, cell });
+        b.C.push({ token, value: seal(sc ? { port: ins.key, value: ins.value } : ins.value, cell) });
+        f.acc.unshift({ kind: "put", key, pid: b.pid, token, cell });
         f.last = undefined;
         return `put ${ins.key}#${token}`;
       }
@@ -250,16 +283,17 @@ class Manager {
         return `spawn ${ins.plugin.name}#${m}`;
       }
       case "on": {
-        f.acc.unshift({ kind: "on", event: ins.event, handler: ins.handler });
+        f.acc.unshift({ kind: "on", event: ins.event, handler: ins.handler, scope: ins.scope });
         f.last = undefined;
         return `on ${ins.event}`;
       }
       case "resource": {
         let h;
-        try { h = ins.mod.acquire(...ins.args); } catch (e) { return this._fail(f, `acquire: ${e.message}`); }
+        try { h = ins.mod.acquire(...ins.args.map(unwrap)); } catch (e) { return this._fail(f, `acquire: ${e.message}`); }
         const token = this.fresh();
-        f.acc.unshift({ kind: "resource", mod: ins.mod, handle: h, token, who: f.plugin.name });
-        f.last = undefined;
+        const hd = handle(h);
+        f.acc.unshift({ kind: "resource", mod: ins.mod, handle: h, hd, token, who: f.plugin.name });
+        f.last = hd;
         return `resource #${token}`;
       }
       case "fail":
@@ -297,6 +331,7 @@ class Manager {
       }
       case "on": break;
       case "resource":
+        release(u.hd);
         try {
           u.mod.release(u.handle);
           this.released.push(u.token);
@@ -356,4 +391,4 @@ class Manager {
   }
 }
 
-module.exports = { I, payload, Manager, freeze, seal };
+module.exports = { I, payload, Manager, freeze, seal, handle, release, unwrap };

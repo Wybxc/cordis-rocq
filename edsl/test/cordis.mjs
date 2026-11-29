@@ -226,6 +226,38 @@ await check('失败: 程序失败时已登记的效应撤销, fiber 停在 FAILE
   assert.deepStrictEqual(contributions(h.root, 'tools'), [])
 })
 
+await check('失败按视图记录 (ViewFail): 同一视图下停在 FAILED, restart 不清除; 提供者换了或消失即清除', async () => {
+  const h = host()
+  const st = (f) => STATES[f.state]
+  const cfg = (bad) => ({
+    name: bad ? 'cfg_bad' : 'cfg_good', inject: [], optional: [], provide: ['cfg'],
+    *body() { yield I.provide('cfg', { bad }) },
+  })
+  const user = {
+    name: 'user', inject: ['cfg'], optional: [], provide: [],
+    *body() { const F = yield I.read('cfg'); if (F.bad) yield I.fail('bad config') },
+  }
+  const bad = h.root.plugin(toCordis(cfg(true)))
+  const u = h.root.plugin(toCordis(user))
+  await h.settle()
+  assert.strictEqual(st(u), 'FAILED')
+  u.restart().catch(() => {}) // 视图没变: 演算的 ORestart 对失败的 fiber 不起作用
+  await h.settle()
+  assert.strictEqual(st(u), 'FAILED')
+  bad.dispose() // 依赖消失: 失败清除, 停在 PENDING
+  await h.settle()
+  assert.strictEqual(st(u), 'PENDING')
+  const bad2 = h.root.plugin(toCordis(cfg(true))) // 新的提供者实例, 同样的 F: 再失败一次
+  await h.settle()
+  assert.strictEqual(st(u), 'FAILED')
+  bad2.dispose()
+  const good = h.root.plugin(toCordis(cfg(false))) // 换了提供者: 照常加载
+  await h.settle()
+  assert.strictEqual(st(u), 'ACTIVE')
+  u.dispose(); good.dispose()
+  await h.settle()
+})
+
 for (const n of roots) m0.ids[n].dispose()
 await m0.settle()
 await check('全部卸载后没有泄漏的资源', () => {

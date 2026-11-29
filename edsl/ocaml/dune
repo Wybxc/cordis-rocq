@@ -2,4 +2,4 @@
 
 (executable
  (name gen)
- (modules sym interp keys examples negative gen))
+ (modules sym interp keys examples negative dsh dsh_plugins gen))

@@ -19,6 +19,10 @@ let rec app l m =
   | [] -> m
   | a :: l1 -> a :: (app l1 m)
 
+(** val add : int -> int -> int **)
+
+let rec add = (+)
+
 module Nat =
  struct
  end
@@ -712,6 +716,21 @@ let lrun cb_eq_dec a _ s =
 let listeners cb_eq_dec =
   Obj.magic lrun cb_eq_dec
 
+type ('k, 'c, 'e) iComponent = { ideps : 'k list; iprovs : 'k list;
+                                 ibody : ('k, 'c) prog;
+                                 ireacts : ('e -> 'c) list }
+
+(** val progE :
+    service -> ('a2 -> ('a1, 'a2, 'a3) iComponent) -> 'a3 option -> 'a2 ->
+    ('a1, 'a2) component **)
+
+let progE _ iprog x c =
+  let ic = iprog c in
+  { deps = ic.ideps; provs = ic.iprovs; body = ic.ibody; reacts =
+  (match x with
+   | Some e -> map (fun h -> h e) ic.ireacts
+   | None -> []) }
+
 type ('k, 'c) vState = { vcore : ('k, 'c) state;
                          fview : (int -> 'k view option) }
 
@@ -856,6 +875,25 @@ let lfail =
 
 let lcomp deps0 provs0 body0 =
   { deps = deps0; provs = provs0; body = body0; reacts = [] }
+
+type lIComp = (int, int, int) iComponent
+
+(** val licomp : int list -> int list -> lProg -> int list -> lIComp **)
+
+let licomp deps0 provs0 body0 bases =
+  { ideps = deps0; iprovs = provs0; ibody = body0; ireacts = (map add bases) }
+
+(** val lprogN : (int -> lIComp) -> int -> lComp **)
+
+let lprogN iprog =
+  progE _UU03a3_L iprog None
+
+(** val lreact :
+    (int -> lIComp) -> lState -> int -> int -> int -> lState option **)
+
+let lreact iprog vs n i e =
+  vstep (=) _UU03a3_L (progE _UU03a3_L iprog (Some e)) vs (VCore (OReact (n,
+    i)))
 
 (** val lbinding : lCore -> int -> (int * int list) option **)
 

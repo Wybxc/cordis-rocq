@@ -25,7 +25,9 @@
      UNLOADING -> X          LUnloaded n, then LBegin n (X = LOADING) or
                              LRemove n (X = DISPOSED)
      PENDING -> LOADING      LBegin n
-     FAILED -> PENDING/LOADING  OReset n (then LBegin n)
+     FAILED -> PENDING/LOADING  OReset n if a reset is pending, else (EDSL cases
+                             only) VClear n of errors/theories/ViewFail.v;
+                             then LBegin n if LOADING
      uid cleared (disposal began): ODispose n for a top-level fiber,
                              LRetireChild p for a child of p
    and after every event, an Unloading fiber whose head is USpawn m with m
@@ -54,9 +56,14 @@ let parse_instr s =
    and a binding's contents are the sorted multiset of contributions. *)
 let lmode = ref false
 
+(* EDSL cases follow ViewFail: the failure views [fview] are kept here beside
+   the core state, which stays in [r.gamma]. *)
+let fv = ref lvinit.fview
+let vwrap g = { vcore = g; fview = !fv }
+
 let sigma () = if !lmode then _UU03a3_L else _UU03a3_R
-let cstep prog g l = if !lmode then lstep prog g l else dstep prog g l
-let cenabled prog g = if !lmode then lenabled prog g else denabled prog g
+let cstep prog g l =
+  if !lmode then Option.map (fun vs -> vs.vcore) (lvstep prog (vwrap g) (VCore l)) else dstep prog g l
 let cop_name g tok = if !lmode then lop_val g tok else dop_name g tok
 let cinstr p = if !lmode then linstr p else dinstr p
 
@@ -102,10 +109,22 @@ let name_of r i =
   | None -> raise (Diverge ("unknown-fiber", string_of_int i))
 let id_of r n = match Hashtbl.find_opt r.id n with Some i -> string_of_int i | None -> "?"
 
+let vstep_commit r vl =
+  match lvstep (prog r) (vwrap r.gamma) vl with
+  | Some vs -> r.gamma <- vs.vcore; fv := vs.fview; true
+  | None -> false
+
 let step r l why =
-  match cstep (prog r) r.gamma l with
-  | Some g -> r.gamma <- g
-  | None -> raise (Diverge ("disabled", Printf.sprintf "%s (%s)" (show_label l) why))
+  if !lmode then (
+    if not (vstep_commit r (VCore l)) then raise (Diverge ("disabled", Printf.sprintf "%s (%s)" (show_label l) why)))
+  else
+    match cstep (prog r) r.gamma l with
+    | Some g -> r.gamma <- g
+    | None -> raise (Diverge ("disabled", Printf.sprintf "%s (%s)" (show_label l) why))
+
+(* ViewFail's VClear: the failure of n no longer counts for its target. *)
+let clear r n why =
+  if not (vstep_commit r (VClear n)) then raise (Diverge ("clear", Printf.sprintf "VClear(%d) is disabled (%s)" n why))
 
 let life_of r n = match fiber r n with Some f -> Some f.life0 | None -> None
 
@@ -358,8 +377,9 @@ let event r words snap =
       | ("PENDING" | "FAILED"), "UNLOADING" -> () (* disposal of a fiber that never loaded; see compare_state *)
       | ("PENDING" | "FAILED"), "DISPOSED" -> if fiber r n <> None then step r (LRemove n) "removed"
       | "FAILED", ("PENDING" | "LOADING") ->
-          consume ();
-          step r (OReset n) "reset";
+          if pending then (consume (); step r (OReset n) "reset")
+          else if !lmode then clear r n "the failure no longer counts"
+          else raise (Diverge ("clear", Printf.sprintf "Cordis clears the failure of fiber %s without a reset" i));
           if to_ = "LOADING" then step r (LBegin n) "reloads after reset"
       | _ -> raise (Diverge ("transition", Printf.sprintf "fiber %s: %s -> %s has no mapping" i from to_)))
   | _ -> failwith ("bad event " ^ String.concat " " words));
@@ -369,9 +389,14 @@ let event r words snap =
 let settled r =
   (* Requests that never became visible (restart of a PENDING fiber) lapse. *)
   Hashtbl.reset r.pending;
-  match cenabled (prog r) r.gamma with
+  let ls =
+    if !lmode then
+      List.map (function VCore l -> show_label l | VClear n -> Printf.sprintf "VClear(%d)" n) (lvenabled (prog r) (vwrap r.gamma))
+    else List.map show_label (denabled (prog r) r.gamma)
+  in
+  match ls with
   | [] -> ()
-  | ls -> raise (Diverge ("not-quiet", "Cordis settled; calculus can still take " ^ String.concat "," (List.map show_label ls)))
+  | ls -> raise (Diverge ("not-quiet", "Cordis settled; calculus can still take " ^ String.concat "," ls))
 
 let () =
   let ic = open_in Sys.argv.(1) in
@@ -387,6 +412,7 @@ let () =
        match words with
        | [ "case"; i ] ->
            lmode := false;
+           fv := lvinit.fview;
            r := fresh ();
            id := i;
            nev := 0;

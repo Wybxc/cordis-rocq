@@ -13,6 +13,7 @@
 
 From Stdlib Require Import List PeanoNat.
 From Cordis Require Import Prelude Service Calculus Services.Registry Services.Listeners.
+From CordisErr Require Import ViewFail.
 Import ListNotations.
 
 Definition ΣR : Service := Registry nat nat Nat.eq_dec.
@@ -131,10 +132,30 @@ Definition linstr (P : LProg) : nat * list nat :=
   | PSpawn c _ => (4, [c])
   end.
 
+(** ** Failures by view, for the EDSL instance
+
+    edsl/runtime/cordis.js follows [errors/theories/ViewFail.v]: a failure
+    counts for the view it happened under, and is cleared ([VClear]) once
+    the fiber's target has moved on. The replay keeps the [fview] map beside
+    the core state for cases written in the EDSL. *)
+
+Definition LVState := @VState nat ΣL nat.
+
+Definition lvinit : LVState := @vinit nat ΣL nat.
+
+Definition lvstep (prog : nat -> LComp) (vs : LVState) (ℓ : @VLabel nat) : option LVState :=
+  vstep Nat.eq_dec ΣL prog vs ℓ.
+
+(** The labels enabled at [vs], [VClear] included. *)
+Definition lvenabled (prog : nat -> LComp) (vs : LVState) : list (@VLabel nat) :=
+  filter (fun ℓ => match lvstep prog vs ℓ with Some _ => true | None => false end)
+         (flat_map (fun n => VClear n :: map (@VCore nat) (lifecycle_labels n)) (names ΣL (vcore ΣL vs))).
+
 From Stdlib Require Extraction ExtrOcamlBasic ExtrOcamlNatInt.
 Extraction Language OCaml.
 Set Extraction Output Directory "difftest/calc".
 Extraction "calculus.ml"
   dinit dstep denabled dop dprovide dspawn ddone dfail dcomp dop_name dbinding dinstr
   linit lstep lenabled lput lprovide lspawn ldone lfail lcomp lop_val lbinding linstr
+  lvinit lvstep lvenabled vcore fview
   fibers binds next life comp parent disposed pid owner bst.

@@ -15,6 +15,8 @@
      undo              LUndo n              retire i m     LRetireChild n
      unloaded          LUnloaded n          remove         LRemove n
      clear             VClear n             (errors/ViewFail.v: a failure counts for its view)
+     react n i e m     I-React n i e        (theories/Ext/Intersect.v: the i-th handler family of n
+                                            instantiated at payload e; rt's scoped reactions)
 
    [step] must accept every label; afterwards every fiber's lifecycle state
    and disposed flag, and every binding's owner and multiset of
@@ -56,14 +58,16 @@ let show_label = function
   | ORestart n -> Printf.sprintf "ORestart(%d)" n
 
 type rs = {
-  comps : (int, lComp) Hashtbl.t;
+  comps : (int, lIComp) Hashtbl.t;
   mutable gamma : lState;
   name : (int, int) Hashtbl.t; (* rt id -> calculus name *)
   id : (int, int) Hashtbl.t;   (* calculus name -> rt id *)
   mutable keys : int list;
 }
 
-let prog r c = Hashtbl.find r.comps c
+(* every label but I-React runs under the table without handlers (Intersect.v's progE None) *)
+let iprog r c = Hashtbl.find r.comps c
+let prog r = lprogN (iprog r)
 let core r = r.gamma.vcore
 let fiber r n = (core r).fibers n
 let life_of r n = match fiber r n with Some f -> Some f.life0 | None -> None
@@ -201,6 +205,11 @@ let event r words =
       match lstep (prog r) r.gamma (VClear n) with
       | Some g -> r.gamma <- g
       | None -> raise (Diverge ("disabled", Printf.sprintf "VClear(%d) (clear); calculus is %s" n (tag (life_of r n)))))
+  | [ "react"; p; i; e; m ] -> (
+      let n = fib p and k = (core r).next in
+      match lreact (iprog r) r.gamma n (int_of_string i) (int_of_string e) with
+      | Some g -> r.gamma <- g; bind r (int_of_string m) k
+      | None -> raise (Diverge ("react", Printf.sprintf "I-React(%d,%s,%s) is disabled; calculus is %s" n i e (tag (life_of r n)))))
   | [ "begin"; i ] -> step r (LBegin (fib i)) "begin"
   | [ "divert"; i ] -> step r (LDivert (fib i)) "divert"
   | [ "leave"; i ] -> step r (LLeave (fib i)) "leave"
@@ -241,9 +250,10 @@ let () =
        let words = split_on ' ' line in
        match words with
        | [ "case"; i ] -> r := fresh (); id := i; nev := 0; verdict := None
-       | [ "comp"; c; deps; provs; body ] ->
+       | "comp" :: c :: deps :: provs :: body :: reacts ->
            let body = if body = "-" then [] else split_on ';' body in
-           Hashtbl.replace !r.comps (int_of_string c) (lcomp (ints deps) (ints provs) (prog_of body))
+           let bases = match reacts with [ b ] -> ints b | _ -> [] in
+           Hashtbl.replace !r.comps (int_of_string c) (licomp (ints deps) (ints provs) (prog_of body) bases)
        | [ "keys"; ks ] -> !r.keys <- ints ks
        | "end" :: _ -> print_endline (match !verdict with None -> !id ^ " ok" | Some v -> !id ^ " " ^ v)
        | _ when !verdict <> None -> ()

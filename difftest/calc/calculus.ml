@@ -766,6 +766,90 @@ let lrun cb_eq_dec a _ s =
 let listeners cb_eq_dec =
   Obj.magic lrun cb_eq_dec
 
+type ('k, 'c) vState = { vcore : ('k, 'c) state;
+                         fview : (int -> 'k view option) }
+
+(** val vcore : service -> ('a1, 'a2) vState -> ('a1, 'a2) state **)
+
+let vcore _ v =
+  v.vcore
+
+(** val fview : service -> ('a1, 'a2) vState -> int -> 'a1 view option **)
+
+let fview _ v =
+  v.fview
+
+(** val vinit : service -> ('a1, 'a2) vState **)
+
+let vinit _UU03a3_ =
+  { vcore = (init _UU03a3_); fview = (fun _ -> None) }
+
+type 'c vLabel =
+| VCore of 'c label
+| VClear of int
+
+(** val vupd :
+    (int -> 'a1 view option) -> int -> 'a1 view option -> int -> 'a1 view
+    option **)
+
+let vupd f n o m =
+  if (=) m n then o else f m
+
+(** val unloading_view :
+    service -> ('a1, 'a2) state -> int -> 'a1 view option **)
+
+let unloading_view _ _UU03b3_ n =
+  match _UU03b3_.fibers n with
+  | Some f ->
+    (match f.life0 with
+     | Unloading (acc, w, _) -> (match acc with
+                                 | [] -> Some w
+                                 | _ :: _ -> None)
+     | _ -> None)
+  | None -> None
+
+(** val clearable :
+    ('a1 -> 'a1 -> bool) -> service -> ('a2 -> ('a1, 'a2) component) -> ('a1,
+    'a2) state -> (int -> 'a1 view option) -> int -> bool **)
+
+let clearable k_eq_dec _UU03a3_ prog0 _UU03b3_ f n =
+  match _UU03b3_.fibers n with
+  | Some f0 ->
+    (match f n with
+     | Some w ->
+       (match f0.life0 with
+        | Inactive z ->
+          (match z with
+           | Some _ -> negb (target_is k_eq_dec _UU03a3_ prog0 _UU03b3_ n w)
+           | None -> false)
+        | _ -> false)
+     | None -> false)
+  | None -> false
+
+(** val vstep :
+    ('a1 -> 'a1 -> bool) -> service -> ('a2 -> ('a1, 'a2) component) -> ('a1,
+    'a2) vState -> 'a2 vLabel -> ('a1, 'a2) vState option **)
+
+let vstep k_eq_dec _UU03a3_ prog0 vs = function
+| VCore _UU2113_0 ->
+  (match _UU2113_0 with
+   | LUnloaded n ->
+     (match step k_eq_dec _UU03a3_ prog0 vs.vcore (LUnloaded n) with
+      | Some _UU03b3_' ->
+        Some { vcore = _UU03b3_'; fview =
+          (vupd vs.fview n (unloading_view _UU03a3_ vs.vcore n)) }
+      | None -> None)
+   | _ ->
+     (match step k_eq_dec _UU03a3_ prog0 vs.vcore _UU2113_0 with
+      | Some _UU03b3_' -> Some { vcore = _UU03b3_'; fview = vs.fview }
+      | None -> None))
+| VClear n ->
+  if clearable k_eq_dec _UU03a3_ prog0 vs.vcore vs.fview n
+  then (match step k_eq_dec _UU03a3_ prog0 vs.vcore (OReset n) with
+        | Some _UU03b3_' -> Some { vcore = _UU03b3_'; fview = vs.fview }
+        | None -> None)
+  else None
+
 (** val _UU03a3_R : service **)
 
 let _UU03a3_R =
@@ -957,3 +1041,26 @@ let linstr = function
 | PSpawn (c, _) ->
   ((Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ 0)))),
     (c :: []))
+
+type lVState = (int, int) vState
+
+(** val lvinit : lVState **)
+
+let lvinit =
+  vinit _UU03a3_L
+
+(** val lvstep : (int -> lComp) -> lVState -> int vLabel -> lVState option **)
+
+let lvstep prog0 vs _UU2113_ =
+  vstep (=) _UU03a3_L prog0 vs _UU2113_
+
+(** val lvenabled : (int -> lComp) -> lVState -> int vLabel list **)
+
+let lvenabled prog0 vs =
+  filter (fun _UU2113_ ->
+    match lvstep prog0 vs _UU2113_ with
+    | Some _ -> true
+    | None -> false)
+    (flat_map (fun n -> (VClear
+      n) :: (map (fun x -> VCore x) (lifecycle_labels n)))
+      (names _UU03a3_L vs.vcore))

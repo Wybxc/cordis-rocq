@@ -1,0 +1,14 @@
+edsl-dsh-demo: paths=1 maxlen=3 read=() read?=() put=(tools webServer) provide=() spawn=() OK
+edsl-dsh-gate: paths=1 maxlen=1 read=() read?=() put=(restrict) provide=() spawn=() OK
+edsl-whale-core: paths=1 maxlen=36 read=(connection credentials) read?=(deepseekAccount sessionTitle) put=(events webServer) provide=() spawn=() OK
+edsl-whale: paths=1 maxlen=4 read=() read?=() put=(events) provide=() spawn=(edsl-whale-core) OK
+edsl-wmcp-tools: paths=1 maxlen=6 read=(tools wmcp) read?=() put=(tools) provide=() spawn=() OK
+edsl-wmcp-web: paths=1 maxlen=11 read=(webServer wmcp) read?=(connection tools) put=(webServer) provide=() spawn=() OK
+edsl-wmcp: paths=1 maxlen=9 read=() read?=(agents sessions) put=(events) provide=(wmcp) spawn=(edsl-wmcp-tools edsl-wmcp-web) OK
+rank edsl-dsh-demo = 1
+rank edsl-dsh-gate = 1
+rank edsl-whale = 0
+rank edsl-whale-core = 1
+rank edsl-wmcp = 0
+rank edsl-wmcp-tools = 1
+rank edsl-wmcp-web = 1

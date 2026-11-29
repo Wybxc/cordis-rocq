@@ -42,6 +42,7 @@ sh errors/build.sh
 | `theories/Async.v` | 确定的外部读取：按世界展开即核心组件表，核心定理原样适用；组件义务写在扩展程序上 | 完成 |
 | `theories/AsyncKind.v` | 外部失败的归因：每个理想失败恰好是被拒的读取、程序失败、操作失败之一，只取决于依赖的初始状态 | 完成 |
 | `theories/Resource.v` | 外部资源的释放失败：每一步都是核心的一步；没有静默的泄漏；全部卸载后每个获取都已释放或记为泄漏 | 完成 |
+| `theories/CoreLiveTokenFrame.v`, `theories/ResourceExactness.v` | 全部卸载后，每个已入账的获取操作令牌在释放与泄漏日志中恰好出现一次（[证明与条件](../docs/RESOURCE-EXACTNESS.md)） | 完成 |
 | `theories/AsyncResourceReservation.v` | 对异步获取预约、入账并处理迟到结果（[模型说明](../docs/RESOURCE-RESERVATIONS.md)） | 完成 |
 | `theories/AsyncResourceTermination.v`、`theories/AsyncResourceProgress.v` | 在 Core rank 前提下，自主生命周期终止。静止时仅保留已稳定的纤程和持有实际预约的当前加载 | 完成 |
 

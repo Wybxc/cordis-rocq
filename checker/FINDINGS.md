@@ -119,6 +119,8 @@ route    再启用后           已登记, handler#1
 
 插件停用后，路由仍挂着旧实例的处理器，并且照常应答；被正确撤掉的路由应该像对照那样返回 404。再启用后挂的仍是同一个处理器函数，新实例的登记全部撞名，被插件吞成了警告。
 
+补记 (2026-11-29，`scenarios/wmcp-lifecycle.json`)：驱动新增建 agent 与看 agent 作用域里工具的操作之后，审计记的另一处也在真实宿主上复现了：插件停用后，它挂在 agent 上的 `tools.restrict` 不撤。停用之后驱动自己登记一个同名的 `windows_desktop`，a1 仍然看不见它。EDSL 改写 (`edsl/dsh/wmcp`，同一个场景 `edsl-wmcp.json`) 在这一步看得见，路由也不残留，见 docs/EDSL.md 10.10。
+
 **A dsh-whale-widget：复现。** 驱动先占住 whale 的第 2 条路由 `/dsh-whale/rua.gif`：
 
 ```

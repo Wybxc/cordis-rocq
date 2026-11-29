@@ -1,0 +1,141 @@
+[
+ {
+  "op": "settle"
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-gate",
+  "label": "装上后"
+ },
+ {
+  "op": "tools",
+  "names": [
+   "edsl_demo_echo"
+  ],
+  "label": "装上后"
+ },
+ {
+  "op": "agentCreate",
+  "id": "a1"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "agentTool",
+  "id": "a1",
+  "name": "edsl_demo_echo",
+  "label": "a1 出现后"
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-gate",
+  "label": "a1 出现后"
+ },
+ {
+  "op": "agentCreate",
+  "id": "a2"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "agentTool",
+  "id": "a2",
+  "name": "edsl_demo_echo",
+  "label": "a2 出现后"
+ },
+ {
+  "op": "agentDispose",
+  "id": "a1"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-gate",
+  "label": "a1 结束后"
+ },
+ {
+  "op": "agentTool",
+  "id": "a2",
+  "name": "edsl_demo_echo",
+  "label": "a1 结束后"
+ },
+ {
+  "op": "disable",
+  "id": "edsl-gate"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "agentTool",
+  "id": "a2",
+  "name": "edsl_demo_echo",
+  "label": "停用插件后"
+ },
+ {
+  "op": "listeners",
+  "event": "agent/created",
+  "label": "停用插件后"
+ },
+ {
+  "op": "enable",
+  "id": "edsl-gate"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "agentTool",
+  "id": "a2",
+  "name": "edsl_demo_echo",
+  "label": "再启用后 (a2 早于插件)"
+ },
+ {
+  "op": "agentCreate",
+  "id": "a3"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "agentTool",
+  "id": "a3",
+  "name": "edsl_demo_echo",
+  "label": "再启用后 a3"
+ },
+ {
+  "op": "agentDispose",
+  "id": "a3"
+ },
+ {
+  "op": "agentDispose",
+  "id": "a2"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-gate",
+  "label": "agent 都结束后"
+ },
+ {
+  "op": "disable",
+  "id": "edsl-gate"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "listeners",
+  "event": "agent/created",
+  "label": "最后停用"
+ },
+ {
+  "op": "done"
+ }
+]

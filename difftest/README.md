@@ -26,7 +26,7 @@ DIFFTEST_MUTANT=fifo NAME=mutant-fifo sh run.sh 3     # 种一个已知错误, �
 `calc/calculus.ml` 是抽取出来的代码，已提交；改了演算之后在仓库根目录重新抽取：
 
 ```sh
-coqc -Q theories Cordis difftest/Extract.v
+coqc -Q theories Cordis -Q errors/theories CordisErr difftest/Extract.v   # 要先构建 errors/
 ```
 
 ## 结构
@@ -177,6 +177,13 @@ DESIGN 第 2 节 e 条与 2.1 节记的正是这一点，上游的约定是"互�
   Proxy 记下。
 - **中途动作同步执行。** 适配层的插件体是同步生成器，挂在 (c, j) 上的动作在交出第 j 条指令之前执行，不像
   fn、gen 写法那样再让出一次事件循环。
+- **失败按视图记录（2026-11-29）。** 适配层按 `errors/ViewFail.v` 处理失败（EDSL.md 10.5）：依赖消失或换了
+  提供者，失败即清除。replay 对 edsl 用例改用 `Extract.v` 中这个实例的 ViewFail 版本（`lvstep`、`lvenabled`），
+  在核心状态旁边记 `fview`：没有编排者 reset 的 FAILED → PENDING/LOADING 对应 `VClear n`，落定时的静止检查
+  也算上 `VClear`。核心写法（fn、gen）的 replay 同时收紧：FAILED → PENDING/LOADING 原先一律当作 OReset，
+  现在必须有一次编排者的 reset 在等，否则记为 `clear` 分歧（Cordis 自己从不清除失败，所以 fn、gen 没有
+  这类分歧）。长度 4 的对拍查出过适配层第一版的一个错：失败的加载还在卸载时依赖就消失了，适配层在卸载中途
+  清除失败，Cordis 报 PENDING 而演算还在 Unloading（32 个用例）；改成卸载完再判断之后消失。
 
 **结果。** 长度不超过 4，269 799 个用例，41 秒：
 
@@ -192,7 +199,9 @@ DESIGN 第 2 节 e 条与 2.1 节记的正是这一点，上游的约定是"互�
 
 **变异检查。** 让适配层把子 fiber 的 disposer 留给 Cordis（即用 Cordis 自己的 `Promise.all`），长度 3 的
 13 310 个用例中多出 107 个差异 e 的分歧（`retire-early` 103 个，`undo-order` 4 个），最短见证
-`insert P, insert Sp, dispose #1`，与 fn 写法的差异 e 是同一个现象。
+`insert P, insert Sp, dispose #1`，与 fn 写法的差异 e 是同一个现象。去掉适配层的 ViewFail（失败停在
+FAILED，Cordis 原来的行为），长度 3 多出 27 个 `not-quiet` 分歧：Cordis 落定了，演算还能走 `VClear`，
+见证之一 `insert P, dispose #0, insert F @P:0`。
 
 ## rt.js 对拍（2026-11-29）
 
@@ -202,6 +211,7 @@ EDSL 生成的插件不跑在 Cordis 上，而是跑在手写的垫片 `edsl/run
 ```sh
 sh rt/run.sh 3            # 长度不超过 3 的脚本, 每个用例按 4 个调度 (顺序与种子 1-3) 各跑一遍
 sh rt/run.sh 4 o,1        # 长度 4, 两个调度
+RT_LIB=intersect sh rt/run.sh 4   # 带载荷的反应 (交集生命期), 见本节末尾
 ```
 
 改了演算之后在仓库根目录重新抽取（要先构建 `errors/`）：`coqc -Q theories Cordis -Q errors/theories CordisErr difftest/ExtractRt.v`。
@@ -248,8 +258,27 @@ rt.js 只在撤到 provide 那一项时才查守卫，在那之前照样撤销�
   失败时的视图，失败却一直留着。rt.js 改为在 `L-Unloaded` 时记下视图、在 Inactive 时按 `VClear` 清除失败
   之后，53 240 次运行全部一致；长度 4、两个调度的 539 598 次运行（含 restart）也全部一致。
 
+**带载荷的反应（交集生命期，2026-11-29）。** `RT_LIB=intersect sh rt/run.sh 3` 换用第二个组件库
+（`rt/gen-intersect.mjs`），对拍 rt.js 的带作用域的反应（EDSL.md 10.9）与 `theories/Ext/Intersect.v`：
+
+- 组件带处理器族 `e ↦ b + e`（`ExtractRt.v` 的 `licomp`，即 `Intersect.IComponent`）。门 G 的族是
+  `e ↦ R_e`，`R_e` 依赖 agent e 的条目键 `10 + e`，在上面登记一项；G′ 的 `R′_e` 登记之后失败。agent A1 提供
+  `11` 之后在它上面再登记一项（检查守卫），A2 提供 `12`，没有谁提供 `13`（agent 不在）。Q 是 A1 的普通依赖者。
+- 脚本多一种动作 `emit e`（也可以挂在加载中途）：rt.js 对每个 Active 的门起一个反应子 fiber，驱动记
+  `react <门> <i> <e> <子>`，replay 映射为 `I-React n i e`：`O-React n i` 在把处理器实例化在 e 处的组件表
+  （`progE (Some e)`）下走一步（`ExtractRt.v` 的 `lreact`）；其余标签用不带处理器的表（`progE None`）。
+  两个扩展这样组合：`Intersect` 的表放在 `ViewFail` 的 `vstep` 下跑，组合本身没有定理，replay 只拿它判 rt.js。
+- rt.js 一侧，处理器族是带作用域的反应 `I.on('agent', h, { name: 'agent', of, ports: ['r'] })`，条目键
+  `10 + e` 在 rt.js 里是 `agent#e`，`R_e` 的登记经作用域端口 `r`。rt.js 的 `on` 是一条加载指令、有撤销项，
+  演算的处理器是组件静态的一部分，没有对应的标签，这两种步不记事件。
+
+结果：长度不超过 3，11 348 次运行（含 1 248 次 `I-React`）全部一致；长度 4，182 856 次运行全部一致。
+原组件库长度 3 的 53 240 次照样一致。变异检查（长度 3）：反应子 fiber 不依赖作用域键时 1 080 次分歧
+（`LBegin` 不可走：agent 不在，子 fiber 却加载了）；去掉 rt.js 的守卫 `held` 时 58 次分歧，都是 `guard`
+（R1 还解析 A1 的条目，rt 却开始撤 A1）。
+
 ## 下一步
 
 1. 沿切片链证明精化：从最小切片开始，证明每段 Cordis 代码对应演算的一步；上面的映射表就是精化关系的草稿。
-2. 扩大组件库：运行期反应（`O-React`）、可选依赖（`theories/Ext/`）。
+2. 扩大组件库：可选依赖（`theories/Ext/`）；带载荷的反应已进 rt.js 对拍（上文），还没进 Cordis 一侧。
 3. 把 checker 在真实插件上记下的调用序列接进来，用同一个 replay 判定。

@@ -1,0 +1,5 @@
+# dsh-whale-widget 0.4.2 的 EDSL 改写 (edsl/dsh/whale), 经 runtime/cordis.js 与 runtime/dsh.js 装进真实的 dsh 宿主.
+# 与原插件 (id dsh-whale-widget) 登记同一批路由, 不要同时装.
+- insert:
+    - id: edsl-whale
+      name: edsl-dsh-whale
