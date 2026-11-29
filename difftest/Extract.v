@@ -12,7 +12,7 @@
     states. *)
 
 From Stdlib Require Import List PeanoNat.
-From Cordis Require Import Prelude Service Calculus Services.Registry.
+From Cordis Require Import Prelude Service Calculus Services.Registry Services.Listeners.
 Import ListNotations.
 
 Definition ΣR : Service := Registry nat nat Nat.eq_dec.
@@ -75,9 +75,66 @@ Definition dinstr (P : DProg) : nat * list nat :=
   | PSpawn c _ => (4, [c])
   end.
 
+(** ** A second instance: contributions
+
+    For plugins written in the EDSL and run on Cordis through
+    edsl/runtime/cordis.js. Their service is a multiset of contributions
+    ([Services/Listeners.v], natural-number contributions): a put appends,
+    its inverse takes the item out again. Same core [step], so the state
+    types are the ones above. *)
+
+Definition ΣL : Service := Listeners nat Nat.eq_dec.
+
+Definition LComp := @Component nat ΣL nat.
+Definition LProg := @Prog nat ΣL nat.
+Definition LState := @State nat ΣL nat.
+
+Definition linit : LState := @init nat ΣL nat.
+
+Definition lstep (prog : nat -> LComp) (γ : LState) (ℓ : DLabel) : option LState :=
+  step Nat.eq_dec ΣL prog γ ℓ.
+
+Definition lenabled (prog : nat -> LComp) (γ : LState) : list DLabel :=
+  filter (fun ℓ => match lstep prog γ ℓ with Some _ => true | None => false end)
+         (flat_map (@lifecycle_labels nat) (names ΣL γ)).
+
+Definition lput (k v : nat) (P : LProg) : LProg :=
+  POp (Σ := ΣL) k (@LOn nat v) (fun _ => P).
+Definition lprovide (k : nat) (P : LProg) : LProg := PProvide (Σ := ΣL) k (@nil nat) P.
+Definition lspawn (c : nat) (P : LProg) : LProg := PSpawn (Σ := ΣL) c P.
+Definition ldone : LProg := PDone (Σ := ΣL).
+Definition lfail : LProg := PFail (Σ := ΣL).
+Definition lcomp (deps provs : list nat) (body : LProg) : LComp :=
+  mkComponent deps provs body [].
+
+(** The contribution an [UOp] item put. *)
+Definition lop_val (γ : LState) (tok : nat) : option nat :=
+  match oplog ΣL γ tok with
+  | Some a => match (a : LOp nat) with LOn _ v | LPrepend _ v => Some v end
+  | None => None
+  end.
+
+Definition lbinding (γ : LState) (k : nat) : option (nat * list nat) :=
+  match binds ΣL γ k with
+  | Some b => Some (owner ΣL b, (bst ΣL b : St ΣL))
+  | None => None
+  end.
+
+(** Next instruction, as [dinstr]: a put is reported as [(2, [k; v; v])]. *)
+Definition linstr (P : LProg) : nat * list nat :=
+  match P with
+  | PDone => (0, [])
+  | PFail => (1, [])
+  | POp k a _ =>
+      match (a : LOp nat) with LOn _ v | LPrepend _ v => (2, [k; v; v]) end
+  | PProvide k _ _ => (3, [k])
+  | PSpawn c _ => (4, [c])
+  end.
+
 From Stdlib Require Extraction ExtrOcamlBasic ExtrOcamlNatInt.
 Extraction Language OCaml.
 Set Extraction Output Directory "difftest/calc".
 Extraction "calculus.ml"
   dinit dstep denabled dop dprovide dspawn ddone dfail dcomp dop_name dbinding dinstr
+  linit lstep lenabled lput lprovide lspawn ldone lfail lcomp lop_val lbinding linstr
   fibers binds next life comp parent disposed pid owner bst.

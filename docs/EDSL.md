@@ -255,12 +255,14 @@ Rocq 证的是演算,生成的 JS 在真实 Cordis 上的行为与演算之间�
 
 演算与真实 Cordis 之间的差分测试已经有了(`difftest/`):从 `Calculus.v` 抽取 `step`,把 Cordis 上记下的
 事件序列逐步重放,插件可以写成 async 生成器,即 EDSL 的写法。它测的是 Cordis ⊆ 演算,插件由规格生成,
-不经 EDSL。
+不经 EDSL(下面的 edsl 写法除外)。
+
+EDSL 程序经适配层(`edsl/runtime/cordis.js`,10.5)在真实 Cordis 上运行的对拍也已经做了(`DIFFTEST_STYLE=edsl`):
+除了宿主层的差异 c,与演算全部一致,差异 e 消失。
 
 `rt.js` 与抽取的 `step` 的对拍也已经做了(`difftest/rt/`,2026-11-29,research/README.md 课题 6):同一组用例
 在 `rt.js` 上运行,每走一步就在演算上走对应的标签并比较状态,粒度比落定细。服务实例是贡献多重集
-(`Services/Listeners.v`)。结果与发现的 bug 见 difftest/README.md "rt.js 对拍"。EDSL 一侧还差一环:
-EDSL 生成的插件经适配层在真实 Cordis 上运行。
+(`Services/Listeners.v`)。结果与发现的 bug 见 difftest/README.md "rt.js 对拍"。
 
 ## 9. 要做的事
 
@@ -273,7 +275,7 @@ EDSL 生成的插件经适配层在真实 Cordis 上运行。
 | 3 | 写垫片 `rt`(手写版) | 完成;已补上 restart、失败按视图记录、释放失败的记录,与 keys/、贡献键的不一致见第 12 节 |
 | 4 | 演算扩展可选依赖,重做合流证明(Rocq) | 完成(EXTENSIONS.md E1a–E1e) |
 | 5 | 第一批改写:dsh-windows-mcp、dsh-whale-widget。它们主要是路由加工具,而它们的 bug 正是 (d) 类泄漏,最能检验 `resource` 与语言的实际可用性 | 未开始;Cordis 适配层已有(10.5),还缺 dsh 宿主服务(tools、webServer)的端口 |
-| 6 | 差分测试 | 演算对 Cordis 已有(`difftest/`);`rt.js` 对抽取的 `step` 已做(`difftest/rt/`);EDSL 插件在 Cordis 上未做(第 8 节) |
+| 6 | 差分测试 | 演算对 Cordis 已有(`difftest/`);`rt.js` 对抽取的 `step` 已做(`difftest/rt/`);EDSL 程序经适配层在 Cordis 上已做(`DIFFTEST_STYLE=edsl`,第 8 节) |
 | 7 | 评估 Rocq → OCaml → JS 的运行时抽取 | 未尝试;`difftest/Extract.v` 已能把 `step` 抽到 OCaml,js_of_ocaml 已装好 |
 
 ## 10. 原型(2026-11-19)
@@ -373,8 +375,11 @@ spawn。语义就是 Ext/Optional.v 的"在场集变化时一律重载",区别�
 - 只在 Node 里直接加载 Cordis 源码运行,没有进 dsh 宿主。
 - 服务只有 EDSL 自己提供的贡献绑定。要改写 dsh 插件(第 9 节第 5 步),还要给 dsh 已有的服务(`tools`、
   `webServer` 等)写端口:把 `put` 落到它们的登记 API 上,把登记返回的 disposer 收进撤销栈。
-- 适配层没有进逐步对拍。`difftest/` 已能把真实 Cordis 的事件序列在演算上重放,把生成的插件经适配层接进去,
-  就能检查"适配层 + Cordis"这一整段,而不只是上面这些性质。
+- ~~适配层没有进对拍。~~ 已接进 `difftest/`(`DIFFTEST_STYLE=edsl`,同日):组件库写成 EDSL 程序,经适配层
+  在 Cordis 上运行,事件序列在以贡献多重集为服务的演算实例上重放。长度不超过 4 的 269 799 个用例中,
+  除了宿主层的差异 c(插入时不检查提供冲突,1 452 个,与其他写法相同),全部与演算一致;差异 e 在 fn、gen
+  写法下有 5 000 多个,这里为 0。变异检查见 difftest/README.md "EDSL 写法"。对拍用的插件是手写的 EDSL 程序
+  对象,不是 Racket/OCaml 前端生成的 JS,但两者形状相同,都经 `toCordis`。
 - 失败按视图记录(`ViewFail.v`)、restart 在适配层上沿用 Cordis 的行为:失败的 fiber 停在 FAILED,
   依赖换了提供者也不重试(errors/DESIGN.md 第 2 节记的 Cordis 现状)。
 

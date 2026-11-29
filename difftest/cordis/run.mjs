@@ -17,7 +17,11 @@
 // 键 k 的服务值是 Reg: 一张登记表, register 在名字已占用时抛错, 返回的 disposer 删掉这一项.
 
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import { Context, Fiber, DisposableList } from '@deepseek-ai/cordis'
+
+// edsl 写法: 插件写成 EDSL 的程序, 经 edsl/runtime/cordis.js (适配层) 变成 Cordis 插件.
+const edsl = createRequire(import.meta.url)('../../edsl/runtime/cordis.js')
 
 // 变异 (检查测试本身): DIFFTEST_MUTANT 给出时, 往 Cordis 或测试服务里种一个已知的错误,
 // 用来确认 replay 能发现它. 正常运行时不设.
@@ -26,7 +30,7 @@ import { Context, Fiber, DisposableList } from '@deepseek-ai/cordis'
 //   noguard  依赖者不登记到提供者的 dependents 里, 提供者卸载时不等依赖者
 const MUTANT = process.env.DIFFTEST_MUTANT
 const STYLE = process.env.DIFFTEST_STYLE ?? 'fn'
-if (!['fn', 'gen'].includes(STYLE)) throw new Error(`unknown style ${STYLE}`)
+if (!['fn', 'gen', 'edsl'].includes(STYLE)) throw new Error(`unknown style ${STYLE}`)
 if (MUTANT === 'fifo') {
   DisposableList.prototype.clear = function () {
     const values = [...this.map.values()]
@@ -89,6 +93,12 @@ async function runCase(tc) {
     const store = root.reflect.store
     for (const sym of Reflect.ownKeys(store)) {
       const impl = store[sym]
+      if (impl?.value instanceof edsl.Binding) {
+        // 贡献多重集: 排好序的贡献, 空时为 .
+        const vs = impl.value.C.map(e => e.value).sort((a, b) => a - b)
+        b.push(`${impl.name.slice('edsl_'.length)}=${idOf(impl.ctx.fiber)}:${vs.join('/') || '.'}`)
+        continue
+      }
       if (!(impl?.value instanceof Reg)) continue
       const vals = names.map(x => impl.value.map.has(x) ? impl.value.map.get(x) : '-')
       b.push(`${impl.value.k}=${idOf(impl.ctx.fiber)}:${vals.join('/') || '.'}`)
@@ -105,6 +115,7 @@ async function runCase(tc) {
       const impl = target[key]
       delete target[key]
       if (impl?.value instanceof Reg) log(`withdraw ${idOf(impl.ctx.fiber)} ${impl.value.k}`)
+      if (impl?.value instanceof edsl.Binding) log(`withdraw ${idOf(impl.ctx.fiber)} ${impl.name.slice('edsl_'.length)}`)
       return true
     },
   })
@@ -120,7 +131,46 @@ async function runCase(tc) {
     }
     await turn()
   }
-  tc.comps.forEach((comp, c) => {
+  // edsl 写法: 贡献生效, 撤回与提供由适配层的观察钩子报告; op k x v 写成 put(k, x).
+  edsl.hooks.observe = (ev, ctx, k, v) => {
+    const me = idOf(ctx.fiber)
+    if (ev === 'put') log(`op ${me} ${k} ${v} ${v} 1`)
+    else if (ev === 'unput') log(`undo ${me} ${k} ${v}`)
+    else if (ev === 'provide') log(`provide ${me} ${k}`)
+  }
+  const progs = [] // edsl 写法: 组件 c 的 EDSL 插件
+  // 适配层的插件体是同步的生成器, 中途动作在交出第 j 条指令之前同步执行 (不让出事件循环)
+  const gateSync = (c, j) => {
+    for (const a of armed) {
+      if (fired.has(a) || a.at[0] !== c || a.at[1] !== j) continue
+      fired.add(a)
+      act(a)
+    }
+  }
+  if (STYLE === 'edsl') {
+    tc.comps.forEach((comp, c) => {
+      progs.push({
+        name: `c${c}`, inject: comp.deps.map(String), optional: [], provide: comp.provs.map(String),
+        *body() {
+          for (let j = 0; j < comp.body.length; j++) {
+            gateSync(c, j)
+            const [kind, ...args] = comp.body[j]
+            if (kind === 'op') yield edsl.I.put(`${args[0]}`, args[1])
+            else if (kind === 'provide') yield edsl.I.provide(`${args[0]}`, {})
+            else if (kind === 'spawn') yield edsl.I.spawn(progs[args[0]])
+            else if (kind === 'fail') yield edsl.I.fail('PFail')
+          }
+          gateSync(c, comp.body.length)
+        },
+      })
+    })
+    progs.forEach((p, c) => {
+      const def = edsl.toCordis(p)
+      compOf.set(def.apply, c)
+      defs.push(def)
+    })
+  }
+  if (STYLE !== 'edsl') tc.comps.forEach((comp, c) => {
     // 两种写法 (DIFFTEST_STYLE):
     //   fn   apply 是 async 函数, 操作经 ctx.effect 登记逆. Cordis 让整个函数跑完 (差异 h 的"落地").
     //   gen  apply 返回 async 生成器, 每个操作 yield 它的逆. Cordis 在两次迭代之间检查 epoch,
@@ -221,7 +271,7 @@ async function runCase(tc) {
     const body = comp.body.map(([k, ...xs]) => [k, ...xs].join('.')).join(';') || '-'
     return `comp ${c} ${comp.deps.join(',') || '-'} ${comp.provs.join(',') || '-'} ${body}`
   })
-  out.push(`case ${tc.id}`, ...comps, `keys ${keys.join(',') || '-'}`, `names ${names.join(',') || '-'}`, ...lines, 'end')
+  out.push(`case ${tc.id}`, ...(STYLE === 'edsl' ? ['service listeners'] : []), ...comps, `keys ${keys.join(',') || '-'}`, `names ${names.join(',') || '-'}`, ...lines, 'end')
 }
 
 for (const tc of cases) await runCase(tc)

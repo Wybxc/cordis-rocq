@@ -17,6 +17,7 @@ Cordis 都能走）不检查；只在 Cordis 落定时要求演算也走不动�
 ```sh
 sh run.sh 4                       # 长度不超过 4 的编排脚本, 约 27 万个用例, 半分钟
 DIFFTEST_STYLE=gen NAME=dsh-gen sh run.sh 4          # 插件写成 async 生成器
+DIFFTEST_STYLE=edsl NAME=edsl sh run.sh 4            # 插件写成 EDSL 程序, 经 edsl/runtime/cordis.js 运行
 CORDIS_ENTRY=/mnt/d/cordis/packages/core/src/index.ts NAME=upstream sh run.sh 4   # 上游 Cordis
 DIFFTEST_MUTANT=fifo NAME=mutant-fifo sh run.sh 3     # 种一个已知错误, 检查测试本身
 ```
@@ -32,7 +33,7 @@ coqc -Q theories Cordis difftest/Extract.v
 
 | 文件 | 内容 |
 |---|---|
-| `Extract.v` | 演算的实例（键、名字、值都是自然数，唯一的服务是 `Services/Registry.v` 的登记表，组件以编号命名），加上读状态的几个函数；抽取到 OCaml |
+| `Extract.v` | 演算的实例（键、名字、值都是自然数，唯一的服务是 `Services/Registry.v` 的登记表，组件以编号命名），加上读状态的几个函数；另有一个以 `Services/Listeners.v`（贡献多重集）为服务的实例，供 edsl 写法用；抽取到 OCaml |
 | `calc/calculus.ml` | 抽取结果：演算自己的 `step`，以及 `denabled`（当前能走的生命周期规则） |
 | `calc/replay.ml` | 重放驱动：把事件映射成标签，调 `step`，比较状态 |
 | `cordis/gen.mjs` | 组件库与编排脚本的枚举 |
@@ -163,6 +164,35 @@ DESIGN 第 2 节 e 条与 2.1 节记的正是这一点，上游的约定是"互�
 - 事件之间的中间状态不比较；比较的粒度是事件。restart 按它生效的时刻线性化（见上）。
 - 抽取用了 `ExtrOcamlNatInt`（`nat` 映射到 OCaml 的 `int`），这是标准的可信抽取，数值都很小。
 - 一处已知的说明性放宽（从未加载过的 fiber 被 dispose 时的 UNLOADING），见"比较什么"。
+
+## EDSL 写法（2026-11-29）
+
+`DIFFTEST_STYLE=edsl`：组件库的每个组件写成 EDSL 程序（`I.put`、`I.provide`、`I.spawn`、`I.fail`），经
+适配层 `edsl/runtime/cordis.js` 变成 Cordis 插件，在同一个 Cordis 上运行，事件序列用同一个 replay 判定。
+
+- **服务换成贡献多重集。** EDSL 的服务是贡献模型，`['op', k, x, v]` 写成 `put(k, x)`。轨迹以
+  `service listeners` 一行声明，replay 对这样的用例改用 `Extract.v` 中以 `Services/Listeners.v` 为服务的实例，
+  绑定的内容比较排序后的贡献。登记表的撞名在这里不再失败。
+- **事件来自适配层的观察钩子**（`hooks.observe`，只供测试）：贡献生效与撤回、提供；撤回服务仍由 store 的
+  Proxy 记下。
+- **中途动作同步执行。** 适配层的插件体是同步生成器，挂在 (c, j) 上的动作在交出第 j 条指令之前执行，不像
+  fn、gen 写法那样再让出一次事件循环。
+
+**结果。** 长度不超过 4，269 799 个用例，41 秒：
+
+| 写法 | 一致 | 差异 c | 差异 e |
+|---|---|---|---|
+| async 函数（fn） | 262 582 | 1 452 | 5 765 |
+| async 生成器（gen） | 262 936 | 1 452 | 5 411 |
+| EDSL 经适配层（edsl） | 268 347 | 1 452 | **0** |
+
+差异 c 是宿主层的事（插入时不检查提供冲突），插件怎么写都改不了，三种写法的用例完全相同。差异 e
+（父 fiber 在子 fiber 卸载完之前撤销更早的效应）在 edsl 写法下消失：适配层把子 fiber 的 disposer 从 Cordis
+的 fiber 上摘下，放进自己按 LIFO 串行执行的撤销栈。没有别的分歧，Cordis 落定时演算也总是静止。
+
+**变异检查。** 让适配层把子 fiber 的 disposer 留给 Cordis（即用 Cordis 自己的 `Promise.all`），长度 3 的
+13 310 个用例中多出 107 个差异 e 的分歧（`retire-early` 103 个，`undo-order` 4 个），最短见证
+`insert P, insert Sp, dispose #1`，与 fn 写法的差异 e 是同一个现象。
 
 ## rt.js 对拍（2026-11-29）
 

@@ -30,6 +30,10 @@ class Binding {
   constructor(F) { this.F = F; this.C = []; }
 }
 
+// 观察钩子:只供测试(difftest 的 edsl 写法)记录事件,默认什么也不做。
+// observe(event, ctx, key, value):event 为 put / unput(贡献生效 / 撤回之后)、provide(提供之后)。
+const hooks = { observe: () => {} };
+
 // 外部资源的去向,与 rt.js 的 Manager.resources() 相同(errors/Resource.v)
 const resources = { next: 0, held: new Set(), released: [], leaked: [] };
 
@@ -79,7 +83,12 @@ function makeApply(plugin, present) {
             const cell = { revoked: false, who: `${plugin.name} put ${ins.key}` };
             const entry = { value: seal(ins.value, cell) };
             b.C.push(entry);
-            acc.unshift(() => { b.C = b.C.filter((e) => e !== entry); cell.revoked = true; });
+            hooks.observe("put", ctx, ins.key, ins.value);
+            acc.unshift(() => {
+              b.C = b.C.filter((e) => e !== entry);
+              cell.revoked = true;
+              hooks.observe("unput", ctx, ins.key, ins.value);
+            });
             return undefined;
           }
           case "provide": {
@@ -88,6 +97,7 @@ function makeApply(plugin, present) {
             const b = new Binding(seal(ins.value, cell));
             const withdraw = detach(ctx, ctx.provide(svc(ins.key), b)); // 键已被占用时抛错,即 EConflict
             owned.set(ins.key, b);
+            hooks.observe("provide", ctx, ins.key, b);
             acc.unshift(async () => { await withdraw(); cell.revoked = true; owned.delete(ins.key); });
             return undefined;
           }
@@ -194,4 +204,4 @@ function contributions(ctx, key) {
   return b ? b.C.map((e) => e.value) : null;
 }
 
-module.exports = { I, payload, toCordis, contributions, resources, svc };
+module.exports = { I, payload, toCordis, contributions, resources, svc, hooks, Binding };

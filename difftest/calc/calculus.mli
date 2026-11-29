@@ -219,6 +219,18 @@ val rrun :
 
 val registry : ('a1 -> 'a1 -> bool) -> service
 
+type 'cb lOp =
+| LOn of 'cb
+| LPrepend of 'cb
+
+val remove_first : ('a1 -> 'a1 -> bool) -> 'a1 -> 'a1 list -> 'a1 list
+
+val lrun :
+  ('a1 -> 'a1 -> bool) -> 'a1 lOp -> int -> 'a1 list -> (('a1 list * ('a1
+  list -> 'a1 list)) * unit) option
+
+val listeners : ('a1 -> 'a1 -> bool) -> service
+
 val _UU03a3_R : service
 
 type dComp = (int, int) component
@@ -252,3 +264,35 @@ val dop_name : dState -> int -> int option
 val dbinding : dState -> int -> int list -> (int * int option list) option
 
 val dinstr : dProg -> int * int list
+
+val _UU03a3_L : service
+
+type lComp = (int, int) component
+
+type lProg = (int, int) prog
+
+type lState = (int, int) state
+
+val linit : lState
+
+val lstep : (int -> lComp) -> lState -> dLabel -> lState option
+
+val lenabled : (int -> lComp) -> lState -> dLabel list
+
+val lput : int -> int -> lProg -> lProg
+
+val lprovide : int -> lProg -> lProg
+
+val lspawn : int -> lProg -> lProg
+
+val ldone : lProg
+
+val lfail : lProg
+
+val lcomp : int list -> int list -> lProg -> lComp
+
+val lop_val : lState -> int -> int option
+
+val lbinding : lState -> int -> (int * int list) option
+
+val linstr : lProg -> int * int list
