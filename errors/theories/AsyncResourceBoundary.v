@@ -2,7 +2,7 @@
 
     A successful host result can be committed as a native service operation
     only while the requesting fiber is still Loading the matching program
-    and the captured provider still matches. A disposed fiber can land this
+    and its native operation binding still matches. A disposed fiber can land this
     in-flight operation, then divert and use the ordinary resource undo.
     Once diversion has happened, no native LStep can commit a result.
 
@@ -11,7 +11,7 @@
     compensation, without fabricating an operation in the Core journal. *)
 
 From Stdlib Require Import List PeanoNat Bool RelationClasses.
-From Cordis Require Import Prelude Service Calculus Preservation.
+From Cordis Require Import Prelude Service Calculus Preservation Recovery.
 From CordisErr Require Import Async Resource.
 Import ListNotations.
 
@@ -40,15 +40,32 @@ Section NativeBoundary.
     Async.unfold Σ E R world (EExt Σ E R request continuation) = PFail.
   Proof. intro Answer. cbn [Async.unfold]. now rewrite Answer. Qed.
 
+  (** Resolve the operand exactly as the core loader does, including an
+      actor's own provision when the key is not a declared dependency. *)
+  Lemma op_binding_inputs (γ : State) n f k w b :
+    Recovery.op_binding key_eq Σ prog γ n f k w = Some b ->
+    binds Σ γ k = Some b /\
+    (if kmem key_eq k (deps Σ (prog (comp Σ f))) then lookup_view key_eq k w
+     else match binds Σ γ k with
+          | Some own => if Nat.eqb (owner Σ own) n then Some (pid Σ own) else None
+          | None => None end) = Some (pid Σ b).
+  Proof.
+    unfold Recovery.op_binding.
+    remember (if kmem key_eq k (deps Σ (prog (comp Σ f))) then lookup_view key_eq k w
+      else match binds Σ γ k with
+           | Some own => if Nat.eqb (owner Σ own) n then Some (pid Σ own) else None
+           | None => None end) as resolved.
+    destruct resolved as [provider|]; destruct (binds Σ γ k) as [bound|]; try discriminate.
+    destruct (Nat.eqb (pid Σ bound) provider) eqn:Exact; [|discriminate].
+    intros [= <-]. apply Nat.eqb_eq in Exact. split; [reflexivity|now rewrite Exact].
+  Qed.
+
   Theorem disposed_acquisition_can_land_then_divert
-      (γ : State) n f k p a κ acc w b s' undo result :
+      (γ : State) n f k a κ acc w b s' undo result :
     fibers Σ γ n = Some f ->
     disposed Σ f = true ->
     life Σ f = Loading Σ (POp k a κ) acc w ->
-    kmem key_eq k (deps Σ (prog (comp Σ f))) = true ->
-    lookup_view key_eq k w = Some p ->
-    binds Σ γ k = Some b ->
-    pid Σ b = p ->
+    Recovery.op_binding key_eq Σ prog γ n f k w = Some b ->
     run a (next Σ γ) (bst Σ b) = Some (s', undo, result) ->
     IsAcq a = true ->
     exists landed diverted f',
@@ -56,15 +73,16 @@ Section NativeBoundary.
       next Σ landed = S (next Σ γ) /\
       oplog Σ landed (next Σ γ) = Some a /\
       fibers Σ landed n = Some f' /\
-      life Σ f' = Loading Σ (κ result) (UOp Σ k p (next Σ γ) undo :: acc) w /\
+      life Σ f' = Loading Σ (κ result) (UOp Σ k (pid Σ b) (next Σ γ) undo :: acc) w /\
       target_is key_eq Σ prog landed n w = false /\
       step landed (LDivert n) = Some diverted /\
       popped Σ IsAcq diverted n = Some (next Σ γ).
   Proof.
-    intros Fiber Disposed LoadingState Dependency Capture Binding Pid Result Acquire.
+    intros Fiber Disposed LoadingState Resolved Result Acquire.
+    apply op_binding_inputs in Resolved as (Binding & Selected).
     cbn [Calculus.step]. rewrite Fiber, LoadingState.
     cbn [may_step load_step]; cbn zeta.
-    rewrite Dependency, Capture, Binding, Pid, Nat.eqb_refl, Result.
+    rewrite Selected, Binding, Nat.eqb_refl, Result.
     eexists. eexists. eexists.
     split; [reflexivity|].
     split; [reflexivity|].

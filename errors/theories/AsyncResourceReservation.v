@@ -2,7 +2,7 @@
     same Core fiber. Native commit consumes an exact live reservation, while
     successful completion after diversion or restart requires compensation. *)
 From Stdlib Require Import List Bool PeanoNat RelationClasses Lia.
-From Cordis Require Import Prelude Service Calculus Ordering Preservation.
+From Cordis Require Import Prelude Service Calculus Ordering Preservation Recovery.
 From CordisErr Require Import Resource AsyncResourceBoundary.
 Import ListNotations.
 
@@ -34,29 +34,49 @@ Section Model.
   | Native (label : @RLabel C)
   | Reserve (n : nat)
   | LiveCommit (id actor : nat)
-  | LiveRefusal (id actor : nat) (restart : bool)
+  | LiveRefusal (id actor : nat)
   | DetachedRefused (id : nat)
   | LateSuccess (id : nat)
   | ClaimCompensation (id : nat)
   | RecordCompensation (id : nat) (leaked : bool).
 
-  Definition reserve_at (γ : @Calculus.State K S C) n : option (Request K) :=
+  (** The native operator can use either a captured dependency or a binding
+      owned by the actor. Reserve and both live outcomes share that lookup. *)
+  Definition acquisition_at (γ : @Calculus.State K S C) n : option (K * Op S * Binding S) :=
     match fibers S γ n with
     | Some f => match life S f with
       | Loading _ (POp k op _) _ w =>
-        if negb (target_is keq S program γ n w) || negb (is_acq op) ||
-           negb (kmem keq k (deps S (program (comp S f))))
-        then None else match lookup_view keq k w, binds S γ k with
-             | Some p, Some b => if Nat.eqb (pid S b) p then Some (request n k p Pending) else None
-             | _, _ => None end
+        if is_acq op then option_map (fun b => (k, op, b))
+          (Recovery.op_binding keq S program γ n f k w) else None
       | _ => None end
     | None => None end.
+
+  Definition reserve_at (γ : @Calculus.State K S C) n : option (Request K) :=
+    match fibers S γ n with
+    | Some f => match life S f with
+      | Loading _ _ _ w => if target_is keq S program γ n w then
+          option_map (fun '(k, _, b) => request n k (pid S b) Pending) (acquisition_at γ n)
+        else None
+      | _ => None end
+    | None => None end.
+
+  Definition succeeds (γ : @Calculus.State K S C) op binding :=
+    match Service.run op (Calculus.next S γ) (bst S binding) with
+    | Some _ => true | None => false end.
+
+  Definition successful_acquisition_at γ n :=
+    match acquisition_at γ n with
+    | Some (_, op, binding) => succeeds γ op binding
+    | None => false end.
 
   Definition detach_at (n : nat) (rs : list (Request K)) :=
     map (fun r => if pending_at n r then set_stage r Detached else r) rs.
 
   Definition core_allowed s (label : @RLabel C) :=
-    match label with RCore (LStep n) => negb (existsb (pending_at n) (requests s)) | _ => true end.
+    match label with
+    | RCore (LStep n) => negb (existsb (pending_at n) (requests s)) &&
+        negb (successful_acquisition_at (rcore S (native s)) n)
+    | _ => true end.
 
   Definition record_native s (label : @RLabel C) after : Managed :=
     managed after (match label with
@@ -71,37 +91,28 @@ Section Model.
     | Datatypes.S id', r :: rest => option_map (cons r) (record_at id' f rest)
     end.
 
-  (** A detached completion cannot enter this predicate even if the native
-      fiber, program, capture and token happen to be equal after restart. *)
-  Definition live_commit_at (γ : @Calculus.State K S C) n (r : Request K) : bool :=
-    match status r, fibers S γ n with
-    | Pending, Some f => match life S f with
-      | Loading _ (POp k op _) _ w =>
-        if keq k (key r) then
-          Nat.eqb n (requester r) && is_acq op && kmem keq k (deps S (program (comp S f))) &&
-          match lookup_view keq k w, binds S γ k with
-          | Some p, Some b => Nat.eqb p (provider r) && Nat.eqb (pid S b) p &&
-              match Service.run op (Calculus.next S γ) (bst S b) with
-              | Some _ => true | None => false end
-          | _, _ => false end
-        else false
-      | _ => false end
-    | _, _ => false end.
+  (** A detached completion cannot enter this predicate even if a
+      replacement loading iteration has the same native fiber and view. *)
+  Definition matching_acquisition_at γ n (r : Request K) : option (Op S * Binding S) :=
+    if pending_at n r then
+      match acquisition_at γ n with
+      | Some (k, op, b) => if keq k (key r) then
+          if Nat.eqb (pid S b) (provider r) then Some (op, b) else None else None
+      | None => None end
+    else None.
 
-  Definition abandon_label (n : nat) (restart : bool) : @RLabel C :=
-    RCore (if restart then ORestart n else LDivert n).
+  Definition live_commit_at γ n r :=
+    match matching_acquisition_at γ n r with
+    | Some (op, binding) => succeeds γ op binding
+    | None => false end.
 
-  (** A live physical refusal abandons the matching native iteration. A
-      detached refusal has no native work to abandon. *)
-  Definition live_refusal_at (γ : @Calculus.State K S C) n (r : Request K) : bool :=
-    pending_at n r &&
-    match fibers S γ n with
-    | Some f => match life S f with
-      | Loading _ (POp k op _) _ w => if keq k (key r) then
-          is_acq op && match lookup_view keq k w with
-          | Some p => Nat.eqb p (provider r) | None => false end
-        else false
-      | _ => false end
+  (** A named live refusal is the resolved native operation's real failure.
+      A host refusal of an otherwise successful fixed operation does not
+      project to that operation's [LStep]. In [Async], a refused external
+      preparation is instead unfolded to [PFail] before entering this model. *)
+  Definition live_refusal_at γ n r :=
+    match matching_acquisition_at γ n r with
+    | Some (op, binding) => negb (succeeds γ op binding)
     | None => false end.
 
   Definition compensate s id f := option_map (managed (native s)) (record_at id f (requests s)).
@@ -121,9 +132,9 @@ Section Model.
             end else None
         | None => None
         end
-    | LiveRefusal id n restart => match nth_error (requests s) id with
+    | LiveRefusal id n => match nth_error (requests s) id with
         | Some r => if live_refusal_at (rcore S (native s)) n r then
-            match rstep keq S program is_acq (native s) (abandon_label n restart) with
+            match rstep keq S program is_acq (native s) (RCore (LStep n)) with
             | Some abandoned => option_map (managed abandoned) (record_at id
                 (fun old => Some (set_stage old Refused)) (requests s))
             | None => None
@@ -139,11 +150,19 @@ Section Model.
         | Releasing => Some (set_stage r (if leaked then Leaked else Released)) | _ => None end)
     end.
 
+  Lemma raw_successful_acquisition_refused s n :
+    successful_acquisition_at (rcore S (native s)) n = true ->
+    next s (Native (RCore (LStep n))) = None.
+  Proof.
+    intro Acquiring. cbn [next core_allowed]. rewrite Acquiring.
+    now destruct (existsb (pending_at n) (requests s)).
+  Qed.
+
   Definition projection label : list (@RLabel C) :=
     match label with
     | Native l => [l]
     | LiveCommit _ n => [RCore (LStep n)]
-    | LiveRefusal _ n restart => [abandon_label n restart]
+    | LiveRefusal _ n => [RCore (LStep n)]
     | _ => [] end.
 
   Fixpoint run before labels :=
@@ -170,8 +189,30 @@ Section Model.
       destruct (record_at id _ _); cbn; [now intros [= <-]|discriminate].
     - destruct (nth_error (requests before) id) as [r|]; [|discriminate].
       destruct (live_refusal_at (rcore S (native before)) actor r); [|discriminate].
-      destruct (rstep keq S program is_acq (native before) (abandon_label actor restart)); [|discriminate].
+      destruct (rstep keq S program is_acq (native before) (RCore (LStep actor))); [|discriminate].
       destruct (record_at id _ _); cbn; [now intros [= <-]|discriminate].
+  Qed.
+
+  Theorem successful_tagged_step_is_named before label after n :
+    successful_acquisition_at (rcore S (native before)) n = true ->
+    next before label = Some after -> projection label = [RCore (LStep n)] ->
+    exists id, label = LiveCommit id n.
+  Proof.
+    intros Success Accepted Projects.
+    destruct label as [raw|actor|ticket actor|ticket actor|ticket|ticket|ticket|ticket leak];
+      cbn [projection] in Projects; try discriminate.
+    - assert (Raw : raw = RCore (LStep n)) by congruence. subst raw.
+      rewrite (raw_successful_acquisition_refused before n Success) in Accepted. discriminate.
+    - assert (Actor : actor = n) by congruence. subst actor. now exists ticket.
+    - assert (Actor : actor = n) by congruence. subst actor. cbn [next] in Accepted.
+      destruct (nth_error (requests before) ticket) as [r|]; [|discriminate].
+      unfold live_refusal_at, matching_acquisition_at in Accepted.
+      destruct (pending_at n r); [|discriminate].
+      destruct (acquisition_at (rcore S (native before)) n) as [[[k a] b]|] eqn:Head; [|discriminate].
+      destruct (keq k (key r)); [|discriminate].
+      destruct (Nat.eqb (pid S b) (provider r)); [|discriminate].
+      unfold successful_acquisition_at in Success. rewrite Head in Success.
+      cbn in Accepted. rewrite Success in Accepted. discriminate.
   Qed.
 
   Lemma rrun_labels_append start prefix suffix :
@@ -196,6 +237,7 @@ Section Model.
 End Model.
 
 Print Assumptions run_projects.
+Print Assumptions successful_tagged_step_is_named.
 
 Section ReceiptStages.
   Context {K C : Type} (keq : forall x y : K, {x = y} + {x <> y}).
@@ -327,7 +369,7 @@ Section TerminalConservation.
       destruct (record_at _ _ _) as [rows'|] eqn:Updated; cbn in Move; [|discriminate];
       injection Move as <-; cbn [requests]; eapply rejected_value_kept;
       [exact Found| |exact Updated]; destruct Terminal as [Done|Done]; now rewrite Done].
-    - destruct (core_allowed S before label); [|discriminate].
+    - destruct (core_allowed keq S program is_acq before label); [|discriminate].
       destruct (rstep keq S program is_acq (native S before) label); cbn in Move; [|discriminate].
       injection Move as <-. destruct label as [core|]; [destruct core|]; cbn [record_native requests];
         try exact Found; now apply detach_keeps_terminal.
@@ -343,17 +385,17 @@ Section TerminalConservation.
       destruct (record_at id0 _ _) as [rows'|] eqn:Updated; cbn in Move; [|discriminate].
       injection Move as <-. cbn [requests].
       destruct (Nat.eq_dec id0 id) as [->|Different].
-      + rewrite Found in Using. injection Using as <-. unfold live_commit_at in Allowed.
+      + rewrite Found in Using. injection Using as <-. unfold live_commit_at, matching_acquisition_at, pending_at in Allowed.
         destruct Terminal as [Done|Done]; rewrite Done in Allowed; discriminate.
       + now rewrite (record_at_keeps_other_index id0 id _ _ _ Different Updated).
     - destruct (nth_error (requests S before) id0) as [used|] eqn:Using; [|discriminate].
-      destruct (live_refusal_at keq S is_acq (rcore S (native S before)) actor used) eqn:Allowed;
+      destruct (live_refusal_at keq S program is_acq (rcore S (native S before)) actor used) eqn:Allowed;
         [|discriminate].
-      destruct (rstep keq S program is_acq (native S before) (abandon_label actor restart)); [|discriminate].
+      destruct (rstep keq S program is_acq (native S before) (RCore (LStep actor))); [|discriminate].
       destruct (record_at id0 _ _) as [rows'|] eqn:Updated; cbn in Move; [|discriminate].
       injection Move as <-. cbn [requests].
       destruct (Nat.eq_dec id0 id) as [->|Different].
-      + rewrite Found in Using. injection Using as <-. unfold live_refusal_at, pending_at in Allowed.
+      + rewrite Found in Using. injection Using as <-. unfold live_refusal_at, matching_acquisition_at, pending_at in Allowed.
         destruct Terminal as [Done|Done]; rewrite Done in Allowed; discriminate.
       + now rewrite (record_at_keeps_other_index id0 id _ _ _ Different Updated).
   Qed.
@@ -391,50 +433,71 @@ Section LiveCommitEvidence.
   Context (S : Service) (program : C -> @Component K S C) (is_acq : Op S -> bool).
   Local Notation State := (@Calculus.State K S C).
 
+  Lemma acquisition_at_shape (γ : State) n k op binding :
+    acquisition_at keq S program is_acq γ n = Some (k, op, binding) ->
+    exists f κ acc w, fibers S γ n = Some f /\ life S f = Loading S (POp k op κ) acc w /\
+      is_acq op = true /\ Recovery.op_binding keq S program γ n f k w = Some binding.
+  Proof.
+    unfold acquisition_at.
+    destruct (fibers S γ n) as [f|] eqn:Fiber; [|discriminate].
+    destruct (life S f) as [|p acc w| |] eqn:Life; try discriminate.
+    destruct p as [| |source a κ| |]; try discriminate.
+    destruct (is_acq a) eqn:Tagged; [|discriminate].
+    destruct (Recovery.op_binding keq S program γ n f source w) as [b|] eqn:Resolved;
+      cbn [option_map]; [|discriminate].
+    intros [= <- <- <-]. now exists f, κ, acc, w.
+  Qed.
+
+  Lemma matching_acquisition_is_exact (γ : State) n r op binding :
+    matching_acquisition_at keq S program is_acq γ n r = Some (op, binding) ->
+    status r = Pending /\ requester r = n /\ exists f κ acc w,
+      fibers S γ n = Some f /\ life S f = Loading S (POp (key r) op κ) acc w /\
+      is_acq op = true /\ Recovery.op_binding keq S program γ n f (key r) w = Some binding /\
+      pid S binding = provider r.
+  Proof.
+    unfold matching_acquisition_at.
+    destruct (pending_at n r) eqn:PendingNow; [|discriminate].
+    unfold pending_at in PendingNow.
+    destruct (status r) eqn:PendingState; try discriminate.
+    apply Nat.eqb_eq in PendingNow.
+    destruct (acquisition_at keq S program is_acq γ n) as [[[k a] b]|] eqn:Head; [|discriminate].
+    destruct (keq k (key r)) as [->|]; [|discriminate].
+    destruct (Nat.eqb (pid S b) (provider r)) eqn:Pid; [|discriminate].
+    intros [= <- <-]. apply Nat.eqb_eq in Pid.
+    destruct (acquisition_at_shape _ _ _ _ _ Head) as (f & κ & acc & w & At & Body & Tagged & Bound).
+    repeat split; [congruence|]. exists f, κ, acc, w. auto.
+  Qed.
+
   Lemma live_commit_guard_has_native_preparation (γ : State) n r :
     live_commit_at keq S program is_acq γ n r = true ->
-    status r = Pending /\ n = requester r /\ exists f a κ acc w binding value undo out,
+    status r = Pending /\ requester r = n /\ exists f a κ acc w binding value undo out,
       fibers S γ n = Some f /\ life S f = Loading S (POp (key r) a κ) acc w /\
-      is_acq a = true /\ kmem keq (key r) (deps S (program (comp S f))) = true /\
-      lookup_view keq (key r) w = Some (provider r) /\ binds S γ (key r) = Some binding /\
+      is_acq a = true /\ Recovery.op_binding keq S program γ n f (key r) w = Some binding /\
       pid S binding = provider r /\
       Service.run a (Calculus.next S γ) (bst S binding) = Some (value, undo, out).
   Proof.
-    unfold live_commit_at.
-    destruct (status r) eqn:PendingState; try discriminate.
-    destruct (fibers S γ n) as [f|] eqn:Fiber; [|discriminate].
-    destruct (life S f) as [err|p acc w|acc w|acc w err] eqn:Life; try discriminate.
-    destruct p as [| |k a κ|k value p|c p]; try discriminate.
-    destruct (keq k (key r)) as [->|]; [|discriminate].
-    intros Allowed. apply andb_true_iff in Allowed as (Names & Allowed).
-    apply andb_true_iff in Names as (OwnerOp & Dependency).
-    apply andb_true_iff in OwnerOp as (Owner & Acquire).
-    apply Nat.eqb_eq in Owner.
-    destruct (lookup_view keq (key r) w) as [captured|] eqn:View; [|discriminate].
-    destruct (binds S γ (key r)) as [binding|] eqn:Bound; [|discriminate].
-    apply andb_true_iff in Allowed as (Providers & Allowed).
-    apply andb_true_iff in Providers as (Capture & Visible).
-    apply Nat.eqb_eq in Capture. apply Nat.eqb_eq in Visible. subst captured.
+    unfold live_commit_at, succeeds.
+    destruct (matching_acquisition_at keq S program is_acq γ n r) as [[a binding]|] eqn:Same; [|discriminate].
     destruct (Service.run a (Calculus.next S γ) (bst S binding)) as [[[value undo] out]|] eqn:Prepared;
-      [|discriminate].
-    split; [reflexivity|]. split; [exact Owner|].
-    exists f, a, κ, acc, w, binding, value, undo, out. repeat split; assumption.
+      [|discriminate]. intros _.
+    destruct (matching_acquisition_is_exact _ _ _ _ _ Same) as (PendingState & Actor & f & κ & acc & w & Data).
+    repeat split; try assumption. exists f, a, κ, acc, w, binding, value, undo, out. tauto.
   Qed.
 
-  Lemma native_acquisition_stamps_journal_and_undo (γ : State) n f k p a κ acc w binding value undo out :
+  Lemma native_acquisition_stamps_journal_and_undo (γ : State) n f k a κ acc w binding value undo out :
     fibers S γ n = Some f -> life S f = Loading S (POp k a κ) acc w ->
-    kmem keq k (deps S (program (comp S f))) = true -> lookup_view keq k w = Some p ->
-    binds S γ k = Some binding -> pid S binding = p ->
+    Recovery.op_binding keq S program γ n f k w = Some binding ->
     Service.run a (Calculus.next S γ) (bst S binding) = Some (value, undo, out) ->
     exists landed f', step keq S program γ (LStep n) = Some landed /\
       oplog S landed (Calculus.next S γ) = Some a /\
       fibers S landed n = Some f' /\ life S f' = Loading S (κ out)
-        (UOp S k p (Calculus.next S γ) undo :: acc) w.
+        (UOp S k (pid S binding) (Calculus.next S γ) undo :: acc) w.
   Proof.
-    intros Fiber LoadingState Dependency Capture Binding Pid Result.
+    intros Fiber LoadingState Resolved Result.
+    apply op_binding_inputs in Resolved as (Binding & Selected).
     cbn [Calculus.step]. rewrite Fiber, LoadingState.
     cbn [may_step load_step]; cbn zeta.
-    rewrite Dependency, Capture, Binding, Pid, Nat.eqb_refl, Result.
+    rewrite Selected, Binding, Nat.eqb_refl, Result.
     eexists. eexists. split; [reflexivity|]. split.
     - cbn [set_life set_fiber with_fibers bump log_op oplog with_binds]. now rewrite Nat.eqb_refl.
     - rewrite fibers_set_life, Nat.eqb_refl. split; reflexivity.
@@ -447,8 +510,8 @@ Section LiveCommitEvidence.
     exists r f f' a κ acc w binding value undo out,
       nth_error (requests S before) id = Some r /\ status r = Pending /\ requester r = n /\
       fibers S γ n = Some f /\ life S f = Loading S (POp (key r) a κ) acc w /\
-      is_acq a = true /\ kmem keq (key r) (deps S (program (comp S f))) = true /\
-      lookup_view keq (key r) w = Some (provider r) /\ binds S γ (key r) = Some binding /\ pid S binding = provider r /\
+      is_acq a = true /\ Recovery.op_binding keq S program γ n f (key r) w = Some binding /\
+      pid S binding = provider r /\
       Service.run a tok (bst S binding) = Some (value, undo, out) /\
       rstep keq S program is_acq (native S before) (RCore (LStep n)) = Some (native S after) /\
       nth_error (requests S after) id = Some (set_stage r (Committed tok)) /\
@@ -461,9 +524,9 @@ Section LiveCommitEvidence.
     destruct (live_commit_at keq S program is_acq γ n r) eqn:Allowed; [|discriminate].
     apply live_commit_guard_has_native_preparation in Allowed
       as (PendingState & Actor & f & a & κ & acc & w & binding & value & undo & out & Fiber &
-          Life & Acquire & Dependency & View & Bound & Pid & Prepared).
-    destruct (native_acquisition_stamps_journal_and_undo γ n f (key r) (provider r) a κ acc w
-      binding value undo out Fiber Life Dependency View Bound Pid Prepared)
+          Life & Acquire & Bound & Pid & Prepared).
+    destruct (native_acquisition_stamps_journal_and_undo γ n f (key r) a κ acc w
+      binding value undo out Fiber Life Bound Prepared)
       as (landed & f' & Real & Journal & Retained & UndoItem).
     assert (Executed : rstep keq S program is_acq (native S before) (RCore (LStep n)) =
       Some (mkR S landed (released S (native S before)) (leaked S (native S before)))).
@@ -473,11 +536,27 @@ Section LiveCommitEvidence.
     intros [= <-]. cbn [requests native rcore].
     apply record_at_selects in Updated as (old & updated & Old & Change & Replace).
     rewrite Selected in Old. injection Old as <-. injection Change as <-.
+    rewrite Pid in UndoItem.
     exists r, f, f', a, κ, acc, w, binding, value, undo, out. repeat split; try assumption; congruence.
+  Qed.
+  Corollary live_commit_journals_slot before after id n :
+    next keq S program is_acq before (LiveCommit id n) = Some after ->
+    exists r a, nth_error (requests S after) id = Some r /\
+      status r = Committed (Calculus.next S (rcore S (native S before))) /\
+      oplog S (rcore S (native S after)) (Calculus.next S (rcore S (native S before))) = Some a /\
+      is_acq a = true.
+  Proof.
+    intros Accepted. apply accepted_live_commit_stamps_named_reservation in Accepted.
+    cbn zeta in Accepted.
+    destruct Accepted as (r & f & f' & a & κ & acc & w & binding & value & undo & out &
+      _ & _ & _ & _ & _ & Tagged & _ & _ & _ & _ & Updated & Journal & _).
+    exists (set_stage r (Committed (Calculus.next S (rcore S (native S before))))), a.
+    repeat split; assumption.
   Qed.
 End LiveCommitEvidence.
 
 Print Assumptions accepted_live_commit_stamps_named_reservation.
+Print Assumptions live_commit_journals_slot.
 
 Section NativeOutcomeEvidence.
   Context {K C : Type} (keq : forall x y : K, {x = y} + {x <> y}).
@@ -495,54 +574,64 @@ Section NativeOutcomeEvidence.
     apply accepted_live_commit_stamps_named_reservation in Accepted.
     cbn zeta in Accepted.
     destruct Accepted as (r & f & f' & a & κ & acc & w & binding & value & undo & out &
-      Named & PendingState & Actor & Fiber & Life & Acquire & Dependency & View & Bound & Pid &
+      Named & PendingState & Actor & Fiber & Life & Acquire & Bound & Pid &
       Prepared & ExactStep & Updated & Journal & Retained & UndoItem).
     rewrite Fiber in Known. injection Known as <-.
     destruct (disposed_acquisition_can_land_then_divert keq S program is_acq
-      (rcore S (native S before)) n f (key r) (provider r) a κ acc w binding value undo out
-      Fiber Disposed Life Dependency View Bound Pid Prepared Acquire)
+      (rcore S (native S before)) n f (key r) a κ acc w binding value undo out
+      Fiber Disposed Life Bound Prepared Acquire)
       as (landed & diverted & current & Land & Clock & Log & Actor' & Shape & Stale & Diverted & Popped).
     apply rstep_core in ExactStep. cbn [rlabel] in ExactStep.
     rewrite Land in ExactStep. injection ExactStep as Same. rewrite <- Same.
     now exists diverted.
   Qed.
 
-  Lemma abandoning_keeps_native_journal before after n restart :
-    rstep keq S program is_acq before (abandon_label n restart) = Some after ->
-    oplog S (rcore S after) = oplog S (rcore S before) /\
-    released S after = released S before /\ leaked S after = leaked S before.
+  Lemma native_refusal_enters_unloading (γ : @Calculus.State K S C) n f k a κ acc w b :
+    fibers S γ n = Some f -> life S f = Loading S (POp k a κ) acc w ->
+    Recovery.op_binding keq S program γ n f k w = Some b ->
+    Service.run a (Calculus.next S γ) (bst S b) = None ->
+    exists failed f', step keq S program γ (LStep n) = Some failed /\
+      oplog S failed = oplog S γ /\ fibers S failed n = Some f' /\
+      life S f' = Unloading S acc w (Some EOp).
   Proof.
-    destruct restart; cbn [abandon_label rstep Calculus.step];
-      destruct (fibers S (rcore S before) n) as [f|]; [|discriminate| |discriminate].
-    - destruct (disposed S f); [discriminate|].
-      destruct (life S f); try discriminate; intros [= <-]; repeat split.
-    - destruct (life S f) as [err|p acc w|acc w|acc w err]; try discriminate.
-      destruct (target_is keq S program (rcore S before) n w); [discriminate|].
-      intros [= <-]. repeat split.
+    intros Fiber LoadingState Resolved Refusal.
+    apply op_binding_inputs in Resolved as (Bound & Selected).
+    cbn [Calculus.step]. rewrite Fiber, LoadingState.
+    cbn [may_step load_step]; cbn zeta. rewrite Selected, Bound, Nat.eqb_refl, Refusal.
+    eexists. eexists. split; [reflexivity|]. split; [reflexivity|].
+    rewrite fibers_set_life, Nat.eqb_refl. split; reflexivity.
   Qed.
 
-  Theorem accepted_live_refusal_abandons_exact_iteration before after id n restart :
-    next keq S program is_acq before (LiveRefusal id n restart) = Some after ->
+  Theorem accepted_live_refusal_enters_native_failure before after id n :
+    next keq S program is_acq before (LiveRefusal id n) = Some after ->
     exists r, nth_error (requests S before) id = Some r /\ status r = Pending /\ requester r = n /\
-      rstep keq S program is_acq (native S before) (abandon_label n restart) = Some (native S after) /\
+      rstep keq S program is_acq (native S before) (RCore (LStep n)) = Some (native S after) /\
       nth_error (requests S after) id = Some (set_stage r Refused) /\
       oplog S (rcore S (native S after)) = oplog S (rcore S (native S before)) /\
       released S (native S after) = released S (native S before) /\
-      leaked S (native S after) = leaked S (native S before).
+      leaked S (native S after) = leaked S (native S before) /\
+      exists f acc w, fibers S (rcore S (native S after)) n = Some f /\
+        life S f = Unloading S acc w (Some EOp).
   Proof.
-    cbn [next]. destruct (nth_error (requests S before) id) as [r|] eqn:Selected; [|discriminate].
-    destruct (live_refusal_at keq S is_acq (rcore S (native S before)) n r) eqn:Allowed; [|discriminate].
-    unfold live_refusal_at in Allowed. apply andb_true_iff in Allowed as (PendingActor & Guard).
-    unfold pending_at in PendingActor. destruct (status r) eqn:Stage; try discriminate.
-    apply Nat.eqb_eq in PendingActor.
-    destruct (rstep keq S program is_acq (native S before) (abandon_label n restart)) as [abandoned|]
-      eqn:Executed; [|discriminate].
+    cbn [next]. set (γ := rcore S (native S before)).
+    destruct (nth_error (requests S before) id) as [r|] eqn:Selected; [|discriminate].
+    destruct (live_refusal_at keq S program is_acq γ n r) eqn:Allowed; [|discriminate].
+    unfold live_refusal_at, succeeds in Allowed.
+    destruct (matching_acquisition_at keq S program is_acq γ n r) as [[a b]|] eqn:Same; [|discriminate].
+    destruct (Service.run a (Calculus.next S γ) (bst S b)) eqn:RefusedOp; [discriminate|].
+    destruct (matching_acquisition_is_exact keq S program is_acq γ n r a b Same)
+      as (PendingState & Owner & f & κ & acc & w & At & Body & Tagged & Bound & Pid).
+    destruct (native_refusal_enters_unloading γ n f (key r) a κ acc w b At Body Bound RefusedOp)
+      as (failed & f' & Failure & Journal & Retained & Shape).
+    assert (Executed : rstep keq S program is_acq (native S before) (RCore (LStep n)) =
+      Some (mkR S failed (released S (native S before)) (leaked S (native S before)))).
+    { cbn [rstep]. fold γ. now rewrite Failure. }
+    unfold γ in Executed. rewrite Executed.
     destruct (record_at id _ _) as [rows'|] eqn:Updated; cbn [option_map]; [|discriminate].
-    intros [= <-]. cbn [native requests].
+    intros [= <-]. cbn [requests native rcore released leaked].
     apply record_at_selects in Updated as (old & updated & Old & Change & Replace).
     rewrite Selected in Old. injection Old as <-. injection Change as <-.
-    pose proof (abandoning_keeps_native_journal _ _ _ _ Executed) as (Journal & Released & Leaked).
-    exists r. repeat split; try assumption; congruence.
+    exists r. repeat split; try assumption. now exists f', acc, w.
   Qed.
 End NativeOutcomeEvidence.
 
@@ -561,25 +650,88 @@ Module LiveExamples.
     | None => False end.
   Proof. vm_compute. repeat split. Qed.
 
-  Example live_refusal_restarts_without_journaling_and_only_a_fresh_ticket_commits :
-    advance first [LiveRefusal 0 2 false] = None /\
-    match advance first [LiveRefusal 0 2 true; Native (RCore (LUnloaded 2));
-          Native (RCore (LBegin 2)); Reserve 2] with
-    | Some retry => statuses retry = [Refused; Pending] /\
-        oplog counter (rcore counter (native counter retry)) 3 = None /\
-        advance (Some retry) [LiveCommit 0 2] = None /\
-        match advance (Some retry) [LiveCommit 1 2; Native (RCore (LStep 2))] with
-        | Some final => statuses final = [Refused; Committed 3] /\
-            oplog counter (rcore counter (native counter final)) 3 = Some tt
-        | None => False end
-    | None => False end.
-  Proof. vm_compute. repeat split. Qed.
+  Example live_refusal_cannot_turn_success_into_retry :
+    advance first [LiveRefusal 0 2] = None.
+  Proof. vm_compute. reflexivity. Qed.
 End LiveExamples.
 
 Print Assumptions accepted_disposed_commit_keeps_native_diversion.
-Print Assumptions accepted_live_refusal_abandons_exact_iteration.
+Print Assumptions accepted_live_refusal_enters_native_failure.
 Print Assumptions LiveExamples.a_disposed_request_commits_before_diversion_then_uses_native_undo.
-Print Assumptions LiveExamples.live_refusal_restarts_without_journaling_and_only_a_fresh_ticket_commits.
+Print Assumptions LiveExamples.live_refusal_cannot_turn_success_into_retry.
+
+Module OwnedExamples.
+  Local Notation counter := AsyncResourceBoundary.Example.counter.
+  Local Notation raw := (fun label : @Calculus.Label unit => Native (RCore label)).
+
+  Definition owned_program (Σ : Service) seed acquire (_ : unit) : @Component nat Σ unit :=
+    @mkComponent nat Σ unit [] [0] (@PProvide nat Σ unit 0 seed
+      (@POp nat Σ unit 0 acquire (fun _ => PDone))) [].
+
+  Definition boot := [raw (OInsert tt); raw (LBegin 0); raw (LStep 0)].
+  Definition owned_step := next Nat.eq_dec counter (owned_program counter 0 tt) (fun _ => true).
+  Definition owned_run := run Nat.eq_dec counter (owned_program counter 0 tt) (fun _ => true).
+
+  Example own_service_acquisition_uses_its_named_reservation :
+    match owned_run (initial counter) boot with
+    | None => False
+    | Some ready =>
+        owned_step ready (raw (LStep 0)) = None /\ owned_step ready (raw (LDivert 0)) = None /\
+        match owned_step ready (Reserve 0) with
+        | None => False
+        | Some reserved => requests counter reserved = [request 0 0 1 Pending] /\
+            owned_step reserved (raw (LStep 0)) = None /\
+            match owned_step reserved (LiveCommit 0 0) with
+            | None => False
+            | Some landed => requests counter landed = [request 0 0 1 (Committed 2)] /\
+                oplog counter (rcore counter (native counter landed)) 2 = Some tt /\
+                option_map (bst counter) (binds counter (rcore counter (native counter landed)) 0) = Some 1
+            end
+        end
+    end.
+  Proof. vm_compute. repeat split. Qed.
+
+  Definition refusing_counter : Service :=
+    {| St := nat; st_eq := eq; st_eq_equiv := eq_equivalence;
+       Op := unit; Out := unit; Service.run := fun _ _ _ => None |}.
+  Definition refusing_step := next Nat.eq_dec refusing_counter (owned_program refusing_counter 0 tt) (fun _ => true).
+  Definition refusing_run := run Nat.eq_dec refusing_counter (owned_program refusing_counter 0 tt) (fun _ => true).
+
+  Example own_service_native_refusal_needs_no_restart_or_journal_entry :
+    match refusing_run (initial refusing_counter) boot with
+    | None => False
+    | Some ready => match refusing_step ready (Reserve 0), refusing_step ready (raw (LStep 0)) with
+      | Some pending, Some raw_failure => refusing_step pending (raw (LStep 0)) = None /\
+          match refusing_step pending (LiveRefusal 0 0) with
+          | Some failed => native refusing_counter failed = native refusing_counter raw_failure /\
+              requests refusing_counter failed = [request 0 0 1 Refused] /\
+              oplog refusing_counter (rcore refusing_counter (native refusing_counter failed)) 2 = None /\
+              option_map (life refusing_counter) (fibers refusing_counter (rcore refusing_counter (native refusing_counter failed)) 0) =
+                Some (Unloading refusing_counter [UProv refusing_counter 0 1] [] (Some EOp))
+          | None => False end
+      | _, _ => False end
+    end.
+  Proof. vm_compute. repeat split. Qed.
+
+  Definition unresolved (_ : unit) : @Component nat counter unit :=
+    @mkComponent nat counter unit [] [] (@POp nat counter unit 0 tt (fun _ => PDone)) [].
+  Definition unresolved_run := run Nat.eq_dec counter unresolved (fun _ => true).
+  Definition unresolved_step := next Nat.eq_dec counter unresolved (fun _ => true).
+
+  Example an_unresolved_tagged_head_keeps_native_failure :
+    match unresolved_run (initial counter) [raw (OInsert tt); raw (LBegin 0)] with
+    | Some ready => unresolved_step ready (Reserve 0) = None /\
+        match unresolved_step ready (raw (LStep 0)) with
+        | Some failed => option_map (life counter) (fibers counter (rcore counter (native counter failed)) 0) =
+            Some (Unloading counter [] [] (Some EUnresolved))
+        | None => False end
+    | None => False end.
+  Proof. vm_compute. repeat split. Qed.
+End OwnedExamples.
+
+Print Assumptions OwnedExamples.own_service_acquisition_uses_its_named_reservation.
+Print Assumptions OwnedExamples.own_service_native_refusal_needs_no_restart_or_journal_entry.
+Print Assumptions OwnedExamples.an_unresolved_tagged_head_keeps_native_failure.
 
 Section NativeLoadContinuity.
   Context {K C : Type} (keq : forall x y : K, {x = y} + {x <> y}).
@@ -726,7 +878,7 @@ Section ReservationProvenance.
       eapply update_does_not_create_pending; [exact Updated| |exact Found|exact PendingState];
       intros old new Changed IsPending; cbn beta in Changed; destruct (status old); try discriminate; injection Changed as <-;
       cbn [set_stage status] in IsPending; try discriminate; destruct leaked; discriminate].
-    - destruct (core_allowed S before label); [|discriminate].
+    - destruct (core_allowed keq S program is_acq before label); [|discriminate].
       destruct (rstep keq S program is_acq (native S before) label); cbn in Move; [|discriminate].
       injection Move as <-. destruct label as [core|]; [destruct core|]; cbn [record_native requests] in Found;
         try exact Found; eapply detachment_does_not_create_pending; eassumption.
@@ -740,9 +892,9 @@ Section ReservationProvenance.
       eapply update_does_not_create_pending; [exact Updated| |exact Found|exact PendingState].
       intros old new [= <-]. discriminate.
     - destruct (nth_error (requests S before) id0) as [used|]; [|discriminate].
-      destruct (live_refusal_at keq S is_acq (rcore S (native S before)) actor used);
+      destruct (live_refusal_at keq S program is_acq (rcore S (native S before)) actor used);
         [|discriminate].
-      destruct (rstep keq S program is_acq (native S before) (abandon_label actor restart)); [|discriminate].
+      destruct (rstep keq S program is_acq (native S before) (RCore (LStep actor))); [|discriminate].
       destruct (record_at id0 _ _) as [rows'|] eqn:Updated; cbn in Move; [|discriminate].
       injection Move as <-. cbn [requests] in Found.
       eapply update_does_not_create_pending; [exact Updated| |exact Found|exact PendingState].
@@ -752,10 +904,11 @@ Section ReservationProvenance.
   Lemma reserve_at_records_pending (γ : @Calculus.State K S C) n r :
     reserve_at keq S program is_acq γ n = Some r -> status r = Pending /\ requester r = n.
   Proof.
-    unfold reserve_at. destruct (fibers S γ n); [|discriminate].
-    destruct (life S f) as [|p acc w| |]; try discriminate. destruct p; try discriminate.
-    repeat match goal with |- context [match ?e with _ => _ end] => destruct e eqn:?; try discriminate end.
-    now intros [= <-].
+    unfold reserve_at. destruct (fibers S γ n) as [f|]; [|discriminate].
+    destruct (life S f) as [|p acc w| |]; try discriminate.
+    destruct (target_is keq S program γ n w); [|discriminate].
+    destruct (acquisition_at keq S program is_acq γ n) as [[[k a] b]|]; cbn [option_map];
+      [now intros [= <-]|discriminate].
   Qed.
 
   Lemma accepted_reserve_uses_fresh_slot before after n :
@@ -862,7 +1015,7 @@ Section PendingContinuity.
     rlabel projected <> ORestart (requester r).
   Proof.
     intros Move Projects Unique Found Retained PendingState.
-    destruct label as [raw|actor|ticket actor|ticket actor restart|ticket|ticket|ticket|ticket leak];
+    destruct label as [raw|actor|ticket actor|ticket actor|ticket|ticket|ticket|ticket leak];
       cbn [projection] in Projects; try discriminate.
     - injection Projects as <-. destruct raw as [raw|actor]; cbn [rlabel]; [|split; [discriminate|split; discriminate]].
       split.
@@ -876,15 +1029,15 @@ Section PendingContinuity.
       intros [= SameActor].
       apply accepted_live_commit_stamps_named_reservation in Move. cbn zeta in Move.
       destruct Move as (used & f & f' & a & κ & acc & w & binding & value & undo & out &
-        Named & PendingUsed & Owner & Fiber & Body & Acquire & Declared & Capture & Binding & Pid & Result &
+        Named & PendingUsed & Owner & Fiber & Body & Acquire & Binding & Pid & Result &
         Logged & Updated & Journal & RetainedFiber & Load).
       assert (SameSlot : ticket = id) by (eapply Unique; [exact Named|exact Found|exact PendingUsed|exact PendingState|congruence]).
       rewrite SameSlot, Retained in Updated. rewrite SameSlot, Found in Named. injection Named as <-.
       injection Updated as Equal. pose proof (f_equal status Equal) as Stage.
       cbn [set_stage status] in Stage. congruence.
-    - injection Projects as <-. unfold abandon_label. cbn [rlabel].
-      apply accepted_live_refusal_abandons_exact_iteration in Move as
-        (used & Named & PendingUsed & Owner & Executed & Updated & Journal & Released & Leaked).
+    - injection Projects as <-. cbn [rlabel].
+      apply accepted_live_refusal_enters_native_failure in Move as
+        (used & Named & PendingUsed & Owner & Executed & Updated & Journal & Released & Leaked & Failed).
       assert (Different : actor <> requester r).
       { intro SameActor.
         assert (SameSlot : ticket = id) by (eapply Unique;
@@ -892,7 +1045,7 @@ Section PendingContinuity.
         rewrite SameSlot, Retained in Updated. rewrite SameSlot, Found in Named. injection Named as <-.
         injection Updated as Equal. pose proof (f_equal status Equal) as Stage.
         cbn [set_stage status] in Stage. congruence. }
-      destruct restart; repeat split; congruence.
+      repeat split; congruence.
   Qed.
 
   Theorem live_reservation_keeps_exact_loading_identity_before_its_outcome before after label id r f body acc w :
@@ -943,7 +1096,7 @@ Section PendingHistories.
       destruct (record_at _ _ _) as [rows'|] eqn:Updated; cbn in Accepted; [|discriminate];
       injection Accepted as <-; cbn [requests]; rewrite <- (record_at_keeps_length _ _ _ _ Updated);
       apply Nat.le_refl].
-    - destruct (core_allowed S before label); [|discriminate].
+    - destruct (core_allowed keq S program is_acq before label); [|discriminate].
       destruct (rstep keq S program is_acq (native S before) label); [|discriminate].
       injection Accepted as <-. destruct label as [raw|]; [destruct raw|]; cbn [record_native requests];
         try apply Nat.le_refl; unfold detach_at; rewrite length_map; apply Nat.le_refl.
@@ -955,8 +1108,8 @@ Section PendingHistories.
       destruct (record_at _ _ _) as [rows'|] eqn:Updated; cbn in Accepted; [|discriminate].
       injection Accepted as <-. cbn [requests]. rewrite <- (record_at_keeps_length _ _ _ _ Updated). lia.
     - destruct (nth_error (requests S before) id) as [r|]; [|discriminate].
-      destruct (live_refusal_at keq S is_acq (rcore S (native S before)) actor r); [|discriminate].
-      destruct (rstep keq S program is_acq (native S before) (abandon_label actor restart)); [|discriminate].
+      destruct (live_refusal_at keq S program is_acq (rcore S (native S before)) actor r); [|discriminate].
+      destruct (rstep keq S program is_acq (native S before) (RCore (LStep actor))); [|discriminate].
       destruct (record_at _ _ _) as [rows'|] eqn:Updated; cbn in Accepted; [|discriminate].
       injection Accepted as <-. cbn [requests]. rewrite <- (record_at_keeps_length _ _ _ _ Updated). lia.
   Qed.

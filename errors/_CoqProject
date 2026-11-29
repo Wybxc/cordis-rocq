@@ -20,3 +20,5 @@ theories/SpawnConfF.v
 theories/DynamicF.v
 theories/AsyncResourceBoundary.v
 theories/AsyncResourceReservation.v
+theories/AsyncResourceTermination.v
+theories/AsyncResourceProgress.v
