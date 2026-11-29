@@ -33,8 +33,8 @@ theories/Derived.v
 theories/Summary.v
 theories/Services/Tiers.v
 theories/Services/ContribConf.v
-theories/Services/TokenContrib.v
 theories/Services/ContribOrder.v
+theories/Services/TokenContrib.v
 theories/Ext/Optional.v
 theories/Ext/OptProgress.v
 theories/Ext/OptConfluence.v
