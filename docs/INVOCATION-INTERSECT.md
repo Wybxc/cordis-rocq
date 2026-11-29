@@ -34,6 +34,14 @@ captured provider are open. The check also rejects a provider that has received
 a disposal request and remains visible to native Core until it leaves Active.
 An accepted admission records the owner and child fiber identifiers.
 
+An admitted scope can itself act as the owner of another invocation once it is
+Active. The inner call captures a subset of the outer scope's physical bindings.
+Admission requires the outer scope's committed view to match its current target.
+The inner scope also checks its parent and each endpoint it captures for closure.
+The check uses the inner capture, which may omit some of the outer scope's
+dependencies. Each accepted child holds its parent until physical removal, so
+the holds compose along the same-parent nesting chain.
+
 The invocation profile distinguishes two terminal inputs.
 
 - `Confirm child` reports host completion of the admitted child.
@@ -46,6 +54,14 @@ Both inputs project to the same native `Core (ODispose child)` transition.
 They record separate outcomes in `confirmed` and `expired`. A second terminal
 input for the same child is refused. Disposal begins ordinary Core cleanup.
 The owner remains held until the child fiber has physically been removed.
+
+An immediate-revocation scheduler takes `Expire` as soon as it becomes
+enabled and records a forced disposal request. A host that uses graceful drain waits for
+`Confirm` instead and keeps the scope's pins while the work runs. Either policy
+uses ordinary native cleanup after settlement. A graceful host may also signal
+cooperative cancellation and report `Confirm` once the work has acknowledged
+that signal and finished. Graceful drain can keep an endpoint in retirement
+until the host confirms completion.
 
 The profile uses Core fiber identifiers and captured provision identifiers.
 An owner without a provision has no separate Core episode identifier. Connecting
@@ -88,7 +104,24 @@ Once admission, confirmation, and other external inputs stop, ordinary
 lifecycle steps together with guarded expiry are well-founded under the
 existing bounded and ranked hypotheses. A state with no enabled step in this
 relation has no unsettled child holding a closing owner or captured provider.
-Healthy pending calls can remain while their endpoints stay open.
+[InvocationDrain.v](../theories/Ext/InvocationDrain.v) proves
+`scheduler_quiet_settled`. At a reachable scheduler-quiet state, every
+remaining fiber satisfies Core's settled condition or is an unlogged admitted
+scope whose exact endpoints are open. Such a scope still awaits its
+terminal input, even if its native body has failed and entered Unloading.
+`quiet_has_no_disposed_fiber` also rules out any fiber with a pending
+native disposal. Under the same finite-admission, bounded-body, and rank
+conditions, a maximal lifecycle-and-expiry execution therefore finishes
+ordinary retirement without a completion report from a scope whose owner
+or captured provider is closing.
+
+A pending child of a closing owner enables expiry. A child that has already
+reported an outcome can still block the owner while it is physically present.
+In that case the proof follows the ranked child or dependency chain to
+remaining native cleanup. Each child records at most one terminal outcome.
+The computed healthy-failure example reaches a quiet state where the
+wrapper refuses the native unload and expiry is disabled. Its unlogged
+scope awaits completion while its owner and captured endpoints remain open.
 
 ## Host boundary
 
@@ -105,4 +138,5 @@ including admission refusal on a disposed but still visible provider and
 continued owner holds until physical removal. General dispatch requires
 authenticated selection of the registration owner, which the current
 same-parent profile leaves open. Self-provision authority, asynchronous
-resource acquisition, and nested call policy are also open.
+resource acquisition, and nesting across a different callback owner remain
+separate extensions.

@@ -2,7 +2,8 @@
     Intersect reaction. Every path starts from the actual core initial state. *)
 
 From Stdlib Require Import List PeanoNat.
-From Cordis Require Import Service Calculus Services.Registry Ext.Intersect Ext.InvocationIntersect.
+From Cordis Require Import Service Calculus Services.Registry
+  Ext.Intersect Ext.InvocationIntersect Ext.InvocationScheduler.
 Import ListNotations.
 
 Module InvocationExamples.
@@ -274,3 +275,55 @@ Print Assumptions terminal_causes_share_physical_disposal_and_are_exclusive.
 Print Assumptions expiry_still_waits_for_physical_child_removal.
 
 End InvocationExamples.
+
+(** The native unload is available after a body failure, but the invocation
+    wrapper still waits for a terminal receipt. With no retiring endpoint,
+    guarded expiry cannot supply that receipt. *)
+Module InvocationQuietExamples.
+
+Inductive ComponentId := Owner | Scope.
+Definition Sigma := Registry nat nat Nat.eq_dec.
+Definition component (id : ComponentId) : @IComponent nat Sigma ComponentId unit :=
+  match id with
+  | Owner => mkI Sigma [] [] PDone [fun _ => Scope]
+  | Scope => mkI Sigma [] [] PFail []
+  end.
+
+Definition accepted_prefix : option (@InvocationState nat Sigma ComponentId) :=
+  invocation_run Nat.eq_dec Sigma component (initial Sigma)
+    [@Core ComponentId unit (OInsert Owner);
+     @Core ComponentId unit (LBegin 0); @Core ComponentId unit (LStep 0);
+     @Admit ComponentId unit 0 0 tt; @Core ComponentId unit (LStep 1)].
+
+Example healthy_failed_scope_refuses_native_unload_and_expiry :
+  match accepted_prefix with
+  | Some state =>
+      (exists native, istep Nat.eq_dec Sigma component (underlying Sigma state)
+        (@ICore ComponentId unit (LUnloaded 1)) = Some native) /\
+      invocation_step Nat.eq_dec Sigma component state
+        (@Core ComponentId unit (LUnloaded 1)) = None /\
+      invocation_step Nat.eq_dec Sigma component state (@Expire ComponentId unit 1) = None /\
+      pending_scope Sigma state 1 = true /\ blocks_retirement Sigma state 1 = false
+  | None => False
+  end.
+Proof. vm_compute. split; [now eexists|repeat split; reflexivity]. Qed.
+Print Assumptions healthy_failed_scope_refuses_native_unload_and_expiry.
+
+Example healthy_failed_scope_is_scheduler_quiet :
+  match accepted_prefix with
+  | Some state => scheduler_quiet Nat.eq_dec Sigma component state
+  | None => False
+  end.
+Proof.
+  remember accepted_prefix as before eqn:Exact.
+  destruct before as [state|]; vm_compute in Exact; [injection Exact as ->|discriminate].
+  intros after [(n & label & Kind & Accepted)|(child & Accepted)].
+  - cbn [lifecycle_labels] in Kind.
+    repeat (destruct Kind as [<-|Kind];
+      [destruct n as [|[|n]]; vm_compute in Accepted; discriminate|]).
+    contradiction.
+  - destruct child as [|[|child]]; vm_compute in Accepted; discriminate.
+Qed.
+Print Assumptions healthy_failed_scope_is_scheduler_quiet.
+
+End InvocationQuietExamples.

@@ -54,6 +54,7 @@ theories/Ext/InvocationIntersect.v
 theories/Ext/InvocationHolds.v
 theories/Ext/InvocationOutcomes.v
 theories/Ext/InvocationScheduler.v
+theories/Ext/InvocationDrain.v
 theories/Ext/InvocationIntersectExamples.v
 theories/Ext/ExtOrdering.v
 theories/Ext/Examples.v
