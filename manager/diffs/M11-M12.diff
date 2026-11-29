@@ -1,6 +1,6 @@
 --- M11.rkt	2026-11-25 22:38:54.175766800 +0800
-+++ M12.rkt	2026-11-29 10:52:10.375071800 +0800
-@@ -1,20 +1,19 @@
++++ M12.rkt	2026-11-29 10:55:56.986327100 +0800
+@@ -1,20 +1,20 @@
  #lang racket
 -;渐进的插件管理器, 第11层: 作用域与事件.
 +;渐进的插件管理器, 第12层: 去掉纪律.
@@ -27,6 +27,7 @@
 +;  2. ctx-mutate!: 直接改服务的状态, 不交出逆 (Cordis: 猴补丁, 裸改动).
 +;     ctx-on-dispose: 另外登记一个 disposer (Cordis: ctx.effect 返回的清理函数, 或 ctx.on('dispose')).
 +;     两者之间失败, 或根本忘了登记, 改动就留下了 (恢复精确性失效). 正确的写法是每做一件事立即登记它的逆.
++;     disposer 自己抛出异常时, 同 Cordis 吞掉, 卸载照常继续, 它要撤的改动留下.
 +;  3. make-manager #:undo-order 'any: 一个实例的 disposer 以任意次序执行 (Cordis: 并发执行).
 +;     后做的事依赖先做的事时, 先撤了前者, 后者的逆就落空 (恢复精确性失效).
 +;  每一处失效都由测试中的一个反例展示. checker/ 在真实 dsh 插件上找到的, 也正是这几类
@@ -35,7 +36,7 @@
  (require (only-in racket/control reset-at shift-at))
  (provide (all-defined-out))
  
-@@ -30,6 +29,10 @@
+@@ -30,6 +30,10 @@
  (struct Op (key operation cont))
  ;安装子插件child, 其生命期不超过当前实例
  (struct Spawn (child config next))
@@ -46,18 +47,18 @@
  (struct Done ())
  (struct Fail (why))
  
-@@ -60,6 +63,10 @@
+@@ -60,6 +64,10 @@
  (define (run-operation operation tok state)
    (with-handlers ([(λ (e) (not (exn:break? e))) (λ (e) (Raised (raised-message e)))])
      (operation tok state)))
-+;ctx-mutate! 的 f 同样处理
-+(define (run-mutation f state)
++;直接改动状态的函数 (ctx-mutate! 的 f, 卸载时的逆和 disposer) 同样处理
++(define (run-update f state)
 +  (with-handlers ([(λ (e) (not (exn:break? e))) (λ (e) (Raised (raised-message e)))])
 +    (f state)))
  ;当前正在运行的是哪次加载的 apply
  (define load-key (make-continuation-mark-key 'load))
  (define (check-in-apply who c)
-@@ -90,6 +97,21 @@
+@@ -90,6 +98,21 @@
  ;prepend 为真时排在不 prepend 的处理器前面
  (define (ctx-on c event handler #:prepend [prepend #f])
    (ctx-use c 'events (on event handler #:prepend prepend)))
@@ -79,7 +80,7 @@
  
  ;reacts是插件列表: 实例active时的事件处理器, 每次反应是一个子实例 (见react!)
  ;构造时reacts可以省略, 默认没有事件处理器
-@@ -153,16 +175,21 @@
+@@ -153,16 +176,21 @@
  (struct undo-provide (key used-id))
  ;安装过子实例child-id
  (struct undo-spawn (child-id))
@@ -104,7 +105,7 @@
  (define (fresh-id! m)
    (define id (manager-next-id m))
    (set-manager-next-id! m (add1 id))
-@@ -305,7 +332,29 @@
+@@ -305,7 +333,29 @@
              (define child-id (add-instance! m child id config))
              (push-undo! (undo-spawn child-id) i)
              (set-instance-remaining! i (next (void)))
@@ -119,7 +120,7 @@
 +     (cond [(not p) (fail! (format "没有服务 ~a" key) i)]
 +           [else
 +            ;f 抛出的值同服务操作抛出一样算加载失败, 已做的撤掉
-+            (match (run-mutation f (provision-state p))
++            (match (run-update f (provision-state p))
 +              [(Raised why)
 +               (fail! (format "~a (编号 ~a) 上的直接改动抛出异常: ~a"
 +                              key (provision-id p) why)
@@ -135,7 +136,19 @@
  
  ;检查编号为used-id的provision是否仍被其他实例使用
  (define (in-use? m self-id used-id)
-@@ -334,6 +383,13 @@
+@@ -329,11 +379,25 @@
+     (match entry
+       [(undo-provide _ used-id) (in-use? m id used-id)]
+       [_ #f])))
++;在provision p上施加逆或disposer, 返回描述. 抛出异常时同 Cordis 吞掉: 状态不变,
++;只在描述里记下, 卸载照常继续 (这一项的效应因此留下). 前几层的逆由服务给出, 是全函数,
++;不会走到这里; 本层的 disposer 由插件作者直接写, 才有这种失败
++(define (apply-undo! p undo done)
++  (match (run-update undo (provision-state p))
++    [(Raised why) (format "~a 时抛出异常, 吞掉: ~a" done why)]
++    [new-state (set-provision-state! p new-state) done]))
+ ;弹出一项撤销 (遇到还在的子实例时先请它退出), 撤销栈已空时卸载完毕; 返回描述,
+ ;在等子实例时返回 #f. 只在held?不成立时调用
  (define (undo-one! m i)
    (define provisions
      (manager-provisions m))
@@ -149,20 +162,30 @@
    (match (instance-undo-stack i)
      ['()
       (set-instance-phase! i 'inactive)
-@@ -365,6 +421,12 @@
+@@ -353,8 +417,8 @@
+         (format "跳过撤销: ~a 已从编号 ~a 换成编号 ~a, 旧状态已不存在"
+                 key used-id (provision-id p))]
+        [else
+-        (set-provision-state! p (undo (provision-state p)))
+-        (format "撤销 ~a (编号 ~a) 上的一次操作 (令牌 ~a)" key used-id tok)])]
++        (apply-undo! p undo
++                     (format "撤销 ~a (编号 ~a) 上的一次操作 (令牌 ~a)" key used-id tok))])]
+     [(cons (undo-provide key used-id) rest)
+      (define p (hash-ref provisions key #f))
+      ;由守卫held?, 这时已没有别的实例使用它
+@@ -365,6 +429,11 @@
             [else
              (set-instance-undo-stack! i rest)
              (format "跳过撤销提供: ~a (编号 ~a) 已不存在" key used-id)])]
 +    [(cons (undo-raw key undo) rest)
 +     (define p (hash-ref provisions key #f))
 +     (set-instance-undo-stack! i rest)
-+     (cond [p (set-provision-state! p (undo (provision-state p)))
-+              (format "执行 ~a 上的 disposer" key)]
++     (cond [p (apply-undo! p undo (format "执行 ~a 上的 disposer" key))]
 +           [else (format "跳过 disposer: ~a 已不存在" key)])]
      [(cons (undo-spawn child-id) rest)
       ;; 先请子实例退出, 等它真的被移除了再弹出这一项
       (define child (instance-ref m child-id))
-@@ -759,6 +821,56 @@
+@@ -759,6 +828,56 @@
    (plugin "ask-user" '(events) '()
            (λ (ctx) (ctx-on ctx "approval" ask #:prepend #t))))
  
@@ -219,7 +242,7 @@
  ;alias 按配置登记一个别名; 配置是 (名字 . 指向), 名字必须是字符串
  (define alias
    (plugin "alias" '(tools) '()
-@@ -859,7 +971,17 @@
+@@ -859,7 +978,17 @@
    (scene "装 auto-approve 和 ask-user, 分发审批请求"
           (λ () (install 'auto-approve auto-approve)
                 (install 'ask-user ask-user)))
@@ -238,7 +261,7 @@
  
  (module+ test
    (require rackunit
-@@ -1236,6 +1358,22 @@
+@@ -1236,6 +1365,22 @@
                            (provision-id (provision-ref m 'tools))))
      (check-equal? (tools-of m) '())
      (check-not-exn (λ () (settle! m))))
@@ -261,7 +284,7 @@
  
    ;; ctx-provide 和 ctx-plugin 也是 await 点: 它们之后的代码在指令执行之后才运行
    (let ([m (make-manager)] [log '()])
-@@ -1354,6 +1492,68 @@
+@@ -1354,6 +1499,84 @@
      (check-eq? (instance-phase (instance-ref m r3)) 'inactive)
      (check-true (settled? m)))
  
@@ -312,6 +335,22 @@
 +  (check-false (round-trip-clean? late #:config 'crash))
 +  (check-true (round-trip-clean? prompt))
 +  (check-true (round-trip-clean? prompt #:config 'crash))
++  ;; disposer 抛出异常: 吞掉, 不逃出 settle!; 卸载照常走完, 别的逆照常施加, 它要撤的改动留下
++  (let ([m (make-manager)])
++    (void (install! m core))
++    (define u
++      (install! m (plugin "u" '(tools) '()
++                          (λ (ctx)
++                            (ctx-use ctx 'tools (register "kept-clean" 1))
++                            (ctx-mutate! ctx 'tools (λ (s) (hash-set s "tmp" "临时")))
++                            (ctx-on-dispose ctx 'tools (λ (s) (error 'boom "disposer 出错")))))))
++    (define before (tools-of m))
++    (define log '())
++    (check-not-exn (λ () (dispose! m u #:trace (λ (id msg) (set! log (cons msg log))))))
++    (check-true (for/or ([msg log]) (and (string? msg) (regexp-match? #rx"吞掉: boom: disposer 出错" msg))))
++    (check-false (instance-ref m u))
++    (check-equal? before '("kept-clean" "tmp"))
++    (check-equal? (tools-of m) '("tmp")))
 +
 +  ;; 3. 并发撤销: 按 LIFO 总是干净; 任意次序时, 先撤了 x 的登记, 改名的逆就落空, x 留下
 +  (check-true (for/and ([seed (in-range 20)]) (round-trip-clean? renamer #:seed seed)))
