@@ -63,6 +63,10 @@
 (define (run-operation operation tok state)
   (with-handlers ([(λ (e) (not (exn:break? e))) (λ (e) (Raised (raised-message e)))])
     (operation tok state)))
+;ctx-mutate! 的 f 同样处理
+(define (run-mutation f state)
+  (with-handlers ([(λ (e) (not (exn:break? e))) (λ (e) (Raised (raised-message e)))])
+    (f state)))
 ;当前正在运行的是哪次加载的 apply
 (define load-key (make-continuation-mark-key 'load))
 (define (check-in-apply who c)
@@ -337,9 +341,16 @@
      (define p (provision-ref m key))
      (cond [(not p) (fail! (format "没有服务 ~a" key) i)]
            [else
-            (set-provision-state! p (f (provision-state p)))
-            (set-instance-remaining! i (cont (void)))
-            (format "直接改动 ~a (编号 ~a), 没有登记逆" key (provision-id p))])]
+            ;f 抛出的值同服务操作抛出一样算加载失败, 已做的撤掉
+            (match (run-mutation f (provision-state p))
+              [(Raised why)
+               (fail! (format "~a (编号 ~a) 上的直接改动抛出异常: ~a"
+                              key (provision-id p) why)
+                      i)]
+              [new-state
+               (set-provision-state! p new-state)
+               (set-instance-remaining! i (cont (void)))
+               (format "直接改动 ~a (编号 ~a), 没有登记逆" key (provision-id p))])])]
     [(Defer key undo next)
      (push-undo! (undo-raw key undo) i)
      (set-instance-remaining! i (next (void)))
@@ -1347,6 +1358,22 @@
                           (provision-id (provision-ref m 'tools))))
     (check-equal? (tools-of m) '())
     (check-not-exn (λ () (settle! m))))
+  ;; ctx-mutate! 的 f 抛出异常: 同上, 不逃出 settle!, 也不会在下次 settle! 里再跑一遍
+  (let ([m (make-manager)] [runs 0])
+    (void (install! m core))
+    (define user
+      (install! m (plugin "user" '(tools) '()
+                          (λ (ctx)
+                            (ctx-use ctx 'tools (register "leftover" 1))
+                            (ctx-mutate! ctx 'tools
+                                         (λ (s) (set! runs (add1 runs)) (error 'boom "改动出错")))))))
+    (check-eq? (instance-phase (instance-ref m user)) 'inactive)
+    (check-equal? (instance-failure (instance-ref m user))
+                  (format "tools (编号 ~a) 上的直接改动抛出异常: boom: 改动出错"
+                          (provision-id (provision-ref m 'tools))))
+    (check-equal? (tools-of m) '())
+    (check-not-exn (λ () (settle! m)))
+    (check-equal? runs 1))
 
   ;; ctx-provide 和 ctx-plugin 也是 await 点: 它们之后的代码在指令执行之后才运行
   (let ([m (make-manager)] [log '()])

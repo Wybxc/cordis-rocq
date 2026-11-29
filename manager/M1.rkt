@@ -132,10 +132,12 @@
 ;对照: 写槽, 逆恢复写之前的值. 每个逆都撤得掉自己刚做的那次写,
 ;但两个实例写同一个槽时, 逆互相干扰 (不满足撤销独立性)
 (define ((set-slot name value) tok state)
+  ;原值可能就是 #f, 所以单独记下键在不在
+  (define had? (hash-has-key? state name))
   (define old (hash-ref state name #f))
   (op-result
    (hash-set state name value)
-   (λ (state) (if old (hash-set state name old) (hash-remove state name)))
+   (λ (state) (if had? (hash-set state name old) (hash-remove state name)))
    'ok))
 
 ;;; 编排操作 (外部输入); 前提不满足时报错
@@ -304,6 +306,11 @@
     (dispose! m b)
     ;; 两个都卸了, 留下的是 a 写的值
     (check-equal? (hash-ref (state-ref m 'tools) "slot" #f) 1))
+  ;; 单个实例时 set-slot 能精确恢复, 原值是 #f 也一样 (键在, 值为 #f, 不同于键不在)
+  (let ([m (make-manager)])
+    (hash-set! (manager-states m) 'tools (hash "slot" #f))
+    (dispose! m (install! m (plugin "a" (prog ('tools (set-slot "slot" 1)) (Done)))))
+    (check-equal? (state-ref m 'tools) (hash "slot" #f)))
 
   ;; 没有的共享状态
   (define nowhere (install! m (plugin "nowhere" (prog ('db (register "x" 1)) (Done)))))
