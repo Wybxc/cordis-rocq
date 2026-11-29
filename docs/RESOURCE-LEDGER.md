@@ -69,3 +69,19 @@ compensation obligation. The present boundary lemmas use native
 case independently. Linking those cases with a single reservation and
 proving joint recovery and progress remain open. The external release
 outcome remains a host observation.
+
+## Exact outcomes for journaled acquisitions
+
+[ResourceExactness.v](../errors/theories/ResourceExactness.v) strengthens
+`Resource.all_unloaded` for accepted native resource executions. Under
+the premises of the Core relational state invariant, each journaled
+`IsAcq` token occurs exactly once in the concatenation of `released`
+and `leaked` when no fiber is installed. The invariant also states
+that recorded tokens still identify acquisition operations in the
+journal and do not occur in a live undo item. The proof uses the actual
+pop transition and shows that later transitions cannot reintroduce old
+live undo tokens. The premises are bounded bodies, total provisioning,
+well-behaved operations, uniform inverses and the existing contextual
+inverse compatibility of `StateInv.sinv_step`. The result covers tokens
+committed to the Core journal. Physical successes outside that journal
+still require the separate compensation obligation described above.

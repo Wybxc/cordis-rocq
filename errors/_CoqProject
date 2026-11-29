@@ -15,6 +15,8 @@ theories/FailConf.v
 theories/Async.v
 theories/Resource.v
 theories/AsyncResourceBoundary.v
+theories/CoreLiveTokenFrame.v
+theories/ResourceExactness.v
 theories/AsyncKind.v
 theories/StateConfF.v
 theories/SpawnConfF.v
