@@ -741,6 +741,31 @@ let rrun name_eq_dec a _ s =
 let registry name_eq_dec =
   Obj.magic rrun name_eq_dec
 
+type 'cb lOp =
+| LOn of 'cb
+| LPrepend of 'cb
+
+(** val remove_first : ('a1 -> 'a1 -> bool) -> 'a1 -> 'a1 list -> 'a1 list **)
+
+let rec remove_first cb_eq_dec cb = function
+| [] -> []
+| x :: s' ->
+  if cb_eq_dec x cb then s' else x :: (remove_first cb_eq_dec cb s')
+
+(** val lrun :
+    ('a1 -> 'a1 -> bool) -> 'a1 lOp -> int -> 'a1 list -> (('a1 list * ('a1
+    list -> 'a1 list)) * unit) option **)
+
+let lrun cb_eq_dec a _ s =
+  match a with
+  | LOn cb -> Some (((app s (cb :: [])), (remove_first cb_eq_dec cb)), ())
+  | LPrepend cb -> Some (((cb :: s), (remove_first cb_eq_dec cb)), ())
+
+(** val listeners : ('a1 -> 'a1 -> bool) -> service **)
+
+let listeners cb_eq_dec =
+  Obj.magic lrun cb_eq_dec
+
 (** val _UU03a3_R : service **)
 
 let _UU03a3_R =
@@ -836,6 +861,97 @@ let dinstr = function
    | Register (x, v) ->
      ((Stdlib.Int.succ (Stdlib.Int.succ 0)), (k :: (x :: (v :: []))))
    | Lookup _ -> ((Stdlib.Int.succ (Stdlib.Int.succ 0)), (k :: [])))
+| PProvide (k, _, _) ->
+  ((Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ 0))), (k :: []))
+| PSpawn (c, _) ->
+  ((Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ 0)))),
+    (c :: []))
+
+(** val _UU03a3_L : service **)
+
+let _UU03a3_L =
+  listeners (=)
+
+type lComp = (int, int) component
+
+type lProg = (int, int) prog
+
+type lState = (int, int) state
+
+(** val linit : lState **)
+
+let linit =
+  init _UU03a3_L
+
+(** val lstep : (int -> lComp) -> lState -> dLabel -> lState option **)
+
+let lstep prog0 _UU03b3_ _UU2113_ =
+  step (=) _UU03a3_L prog0 _UU03b3_ _UU2113_
+
+(** val lenabled : (int -> lComp) -> lState -> dLabel list **)
+
+let lenabled prog0 _UU03b3_ =
+  filter (fun _UU2113_ ->
+    match lstep prog0 _UU03b3_ _UU2113_ with
+    | Some _ -> true
+    | None -> false) (flat_map lifecycle_labels (names _UU03a3_L _UU03b3_))
+
+(** val lput : int -> int -> lProg -> lProg **)
+
+let lput k v p =
+  POp (k, (Obj.magic (LOn v)), (fun _ -> p))
+
+(** val lprovide : int -> lProg -> lProg **)
+
+let lprovide k p =
+  PProvide (k, (Obj.magic []), p)
+
+(** val lspawn : int -> lProg -> lProg **)
+
+let lspawn c p =
+  PSpawn (c, p)
+
+(** val ldone : lProg **)
+
+let ldone =
+  PDone
+
+(** val lfail : lProg **)
+
+let lfail =
+  PFail
+
+(** val lcomp : int list -> int list -> lProg -> lComp **)
+
+let lcomp deps0 provs0 body0 =
+  { deps = deps0; provs = provs0; body = body0; reacts = [] }
+
+(** val lop_val : lState -> int -> int option **)
+
+let lop_val _UU03b3_ tok =
+  match _UU03b3_.oplog tok with
+  | Some a -> (match Obj.magic a with
+               | LOn v -> Some v
+               | LPrepend v -> Some v)
+  | None -> None
+
+(** val lbinding : lState -> int -> (int * int list) option **)
+
+let lbinding _UU03b3_ k =
+  match _UU03b3_.binds k with
+  | Some b -> Some (b.owner, (Obj.magic b.bst))
+  | None -> None
+
+(** val linstr : lProg -> int * int list **)
+
+let linstr = function
+| PDone -> (0, [])
+| PFail -> ((Stdlib.Int.succ 0), [])
+| POp (k, a, _) ->
+  (match Obj.magic a with
+   | LOn v -> ((Stdlib.Int.succ (Stdlib.Int.succ 0)), (k :: (v :: (v :: []))))
+   | LPrepend v ->
+     ((Stdlib.Int.succ (Stdlib.Int.succ 0)), (k :: (v :: (v :: [])))))
 | PProvide (k, _, _) ->
   ((Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ 0))), (k :: []))
 | PSpawn (c, _) ->

@@ -48,12 +48,24 @@ let parse_instr s =
   | [ "fail" ] -> IFail
   | _ -> failwith ("bad instruction " ^ s)
 
+(* Which service instance a case uses. [service listeners] (plugins written in
+   the EDSL, run through edsl/runtime/cordis.js) switches to the multiset of
+   contributions of Services/Listeners.v: ['op', k, x, v] is a put of x on k,
+   and a binding's contents are the sorted multiset of contributions. *)
+let lmode = ref false
+
+let sigma () = if !lmode then _UU03a3_L else _UU03a3_R
+let cstep prog g l = if !lmode then lstep prog g l else dstep prog g l
+let cenabled prog g = if !lmode then lenabled prog g else denabled prog g
+let cop_name g tok = if !lmode then lop_val g tok else dop_name g tok
+let cinstr p = if !lmode then linstr p else dinstr p
+
 let rec prog_of = function
-  | [] -> ddone
-  | IOp (k, x, v) :: r -> dop k x v (prog_of r)
-  | IProv k :: r -> dprovide k [] (prog_of r)
-  | ISpawn c :: r -> dspawn c (prog_of r)
-  | IFail :: _ -> dfail
+  | [] -> if !lmode then ldone else ddone
+  | IOp (k, x, v) :: r -> if !lmode then lput k x (prog_of r) else dop k x v (prog_of r)
+  | IProv k :: r -> if !lmode then lprovide k (prog_of r) else dprovide k [] (prog_of r)
+  | ISpawn c :: r -> if !lmode then lspawn c (prog_of r) else dspawn c (prog_of r)
+  | IFail :: _ -> if !lmode then lfail else dfail
 
 let show_label = function
   | OInsert c -> Printf.sprintf "OInsert(c%d)" c
@@ -91,7 +103,7 @@ let name_of r i =
 let id_of r n = match Hashtbl.find_opt r.id n with Some i -> string_of_int i | None -> "?"
 
 let step r l why =
-  match dstep (prog r) r.gamma l with
+  match cstep (prog r) r.gamma l with
   | Some g -> r.gamma <- g
   | None -> raise (Diverge ("disabled", Printf.sprintf "%s (%s)" (show_label l) why))
 
@@ -113,13 +125,13 @@ let acc_head r n =
 let show_undo r = function
   | UOp (k, _, tok, _) ->
       Printf.sprintf "UOp(k%d,x%s)" k
-        (match dop_name r.gamma tok with Some x -> string_of_int x | None -> "?")
+        (match cop_name r.gamma tok with Some x -> string_of_int x | None -> "?")
   | UProv (k, _) -> Printf.sprintf "UProv(k%d)" k
   | USpawn m -> Printf.sprintf "USpawn(%s)" (id_of r m)
 
 let next_instr r n =
   match life_of r n with
-  | Some (Loading (p, _, _)) -> Some (dinstr p)
+  | Some (Loading (p, _, _)) -> Some (cinstr p)
   | _ -> None
 
 let show_instr = function
@@ -146,7 +158,7 @@ let rec drain r =
           step r (LUndo n) "spawn item of a removed child";
           progress := true
       | _ -> ())
-    (names _UU03a3_R r.gamma);
+    (names (sigma ()) r.gamma);
   if !progress then drain r
 
 (* Snapshot: "F 0=ACTIVE 1=UNLOADING! ..." and "B 0=1:5/-" *)
@@ -200,7 +212,7 @@ let sync_disposal r snap =
                    while (dsh drains effects registered before activation, the
                    upstream removes it at once). See compare_state. *)
                 (match life_of r n with
-                | Some (Inactive _) when dstep (prog r) r.gamma (LRemove n) <> None ->
+                | Some (Inactive _) when cstep (prog r) r.gamma (LRemove n) <> None ->
                     step r (LRemove n) "disposal of a fiber that never loaded"
                 | _ -> ())
             | _ -> ()))
@@ -223,13 +235,21 @@ let compare_state r snap =
   List.iter
     (fun k ->
       let cordis = List.find_opt (fun (k', _, _) -> k' = k) snap.bs in
-      let calc = dbinding r.gamma k r.xs in
       let show_vals vs = String.concat "/" (List.map (function Some v -> string_of_int v | None -> "-") vs) in
+      let calc =
+        if !lmode then
+          Option.map
+            (fun (o, vs) -> (o, match List.sort compare vs with [] -> [ "." ] | vs -> List.map string_of_int vs))
+            (lbinding r.gamma k)
+        else
+          Option.map
+            (fun (o, vs) -> (o, if r.xs = [] then [ "." ] else String.split_on_char '/' (show_vals vs)))
+            (dbinding r.gamma k r.xs)
+      in
       match (cordis, calc) with
       | None, None -> ()
       | Some (_, o, vals), Some (o', vals') ->
           let o' = id_of r o' in
-          let vals' = if r.xs = [] then [ "." ] else String.split_on_char '/' (show_vals vals') in
           if string_of_int o <> o' || vals <> vals' then
             raise
               (Diverge
@@ -244,7 +264,7 @@ let compare_state r snap =
 (* LUndo, naming the guard when it is what blocks the step. *)
 let undo r n what =
   (match life_of r n with
-  | Some (Unloading (acc, _, _)) when held _UU03a3_R r.gamma n acc ->
+  | Some (Unloading (acc, _, _)) when held (sigma ()) r.gamma n acc ->
       raise
         (Diverge
            ("guard", Printf.sprintf "Cordis %s while another installed fiber still resolves a provision of the unloading fiber" what))
@@ -257,7 +277,7 @@ let event r words snap =
   | [ "create"; i; c; "-" ] ->
       let i = int_of_string i and c = int_of_string c in
       let n = r.gamma.next in
-      (match dstep (prog r) r.gamma (OInsert c) with
+      (match cstep (prog r) r.gamma (OInsert c) with
       | Some g -> r.gamma <- g
       | None -> raise (Diverge ("insert-refused", Printf.sprintf "Cordis accepts fiber %d (c%d); OInsert is disabled (provider conflict)" i c)));
       Hashtbl.replace r.name i n;
@@ -286,7 +306,7 @@ let event r words snap =
       let n = name_of r (int_of_string i) in
       let k = int_of_string k and x = int_of_string x in
       match acc_head r n with
-      | Some (UOp (k', _, tok, _)) when k' = k && dop_name r.gamma tok = Some x -> undo r n (Printf.sprintf "undoes x%d" x)
+      | Some (UOp (k', _, tok, _)) when k' = k && cop_name r.gamma tok = Some x -> undo r n (Printf.sprintf "undoes x%d" x)
       | h ->
           raise
             (Diverge
@@ -349,7 +369,7 @@ let event r words snap =
 let settled r =
   (* Requests that never became visible (restart of a PENDING fiber) lapse. *)
   Hashtbl.reset r.pending;
-  match denabled (prog r) r.gamma with
+  match cenabled (prog r) r.gamma with
   | [] -> ()
   | ls -> raise (Diverge ("not-quiet", "Cordis settled; calculus can still take " ^ String.concat "," (List.map show_label ls)))
 
@@ -366,6 +386,7 @@ let () =
        let words = split_on ' ' line in
        match words with
        | [ "case"; i ] ->
+           lmode := false;
            r := fresh ();
            id := i;
            nev := 0;
@@ -373,6 +394,7 @@ let () =
        | [ "comp"; c; deps; provs; body ] ->
            let body = if body = "-" then [] else List.map parse_instr (split_on ';' body) in
            Hashtbl.replace !r.comps (int_of_string c) (dcomp (ints deps) (ints provs) (prog_of body))
+       | [ "service"; "listeners" ] -> lmode := true; !r.gamma <- linit
        | [ "keys"; ks ] -> !r.keys <- ints ks
        | [ "names"; xs ] -> !r.xs <- ints xs
        | "end" :: _ ->
@@ -403,7 +425,7 @@ let () =
                  in
                  (match l with Some l -> Hashtbl.remove !r.pending (match l with ORestart n | OReset n | ODispose n -> n | _ -> -1) | None -> ());
                  match l with
-                 | Some l when dstep (prog !r) !r.gamma l = None -> ()
+                 | Some l when cstep (prog !r) !r.gamma l = None -> ()
                  | _ -> raise (Diverge ("throw", Printf.sprintf "Cordis refuses %s %s (%s); the calculus accepts it" op i (String.concat " " why))))
              | _ -> failwith ("bad line " ^ line)
            with Diverge (kind, detail) -> verdict := Some (Printf.sprintf "diverge %d %s %s" !nev kind detail))

@@ -1,0 +1,4 @@
+# 用 EDSL 写的演示插件, 经 runtime/cordis.js 与 runtime/dsh.js 装进真实的 dsh 宿主.
+- insert:
+    - id: edsl-demo
+      name: edsl-dsh-demo

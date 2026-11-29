@@ -152,8 +152,35 @@ check("卸载后宿主缓存的 exec 调用即抛错, 重新加载得到新的�
   m.settle();
 });
 
+check("释放失败: 记为泄漏, 不标在 fiber 上, 卸载照常完成, 其余资源照常释放", () => {
+  const { I } = require("../runtime/rt.js");
+  const flaky = require("../payload/flaky.js");
+  const m = new Manager();
+  const plugin = {
+    name: "flaky", inject: [], optional: [], provide: [],
+    *body() { yield I.resource(timer, ["a"]); yield I.resource(flaky, ["b"]); yield I.resource(timer, ["c"]); },
+  };
+  const before = timer.live();
+  const id = m.install(plugin);
+  m.settle();
+  assert.strictEqual(m.resources().held.length, 3);
+  m.dispose(id);
+  m.settle();
+  assert.ok(!m.fibers.has(id));                         // 卸载并移除, 没有停在失败上
+  const r = m.resources();
+  assert.deepStrictEqual(r.held, []);                    // 每个获取都已释放或记为泄漏 (Resource.v 的 all_unloaded)
+  assert.strictEqual(r.released.length, 2);
+  assert.strictEqual(r.leaked.length, 1);
+  assert.match(r.leaked[0].why, /cannot release b/);
+  assert.strictEqual(timer.live(), before);              // 另外两个照常释放 (LIFO: c, 然后 a)
+});
+
 // 收尾
 for (const id of Object.values(ids0)) m0.dispose(id);
 m0.settle();
-check("全部卸载后没有泄漏的资源", () => assert.strictEqual(timer.live(), 0));
+check("全部卸载后没有泄漏的资源", () => {
+  assert.strictEqual(timer.live(), 0);
+  assert.deepStrictEqual(m0.resources().held, []);
+  assert.deepStrictEqual(m0.resources().leaked, []);
+});
 console.log(`${checks} checks passed`);

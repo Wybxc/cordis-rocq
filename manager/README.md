@@ -49,4 +49,4 @@ M12 是整个系列的结尾。前面各层讲 Cordis 能保证什么；最后�
 - disposer：并发 vs 串行 LIFO；
 - provision 的 `check` 谓词：我们没有；
 - 依赖成环：Cordis 和我们都不检测（M2 的义务）；
-- disposer 失败：Cordis 吞掉。
+- disposer 失败：Cordis 吞掉。M0–M11 的逆由服务给出，是全函数，不会失败；M12 允许插件作者直接写 disposer，照 Cordis 吞掉。

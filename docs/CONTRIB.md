@@ -72,6 +72,14 @@ Res := RAbsent | ROne (t : Tag) (v : V) | RConflict
 
 **标记由宿主填。** 程序里写的是不带标记的 `Contribute (x, v)`；组件表在构造时把它改写成 `Contribute (c, x, v)`，就像 `Ext/Optional.v` 的 `lift` 改写子组件那样。这一层放在 `theories/Ext/Hygiene.v`，只 import 核心与 `Services/Contrib.v`、`ContribConf.v`，核心不 import 它。用组件 `c` 而不是 pid 做标记，是因为合流在重命名意义下陈述：两次调度给同一个组件的 pid 不同，但 `c` 相同。
 
+**执行令牌与逻辑标记。** [`TokenContrib.v`](../theories/Services/TokenContrib.v) 为每份存活贡献保存独立的执行令牌。
+写入拒绝已经占用的令牌，逆只撤回自己的令牌，所以相等的逻辑条目也可分别撤回。擦除执行令牌后保留逻辑标记、值和重数。
+成功的操作投影到 `Contrib`；在令牌唯一且对应条目仍存活时，撤回也投影到 `Contrib` 的逆，按置换比较。
+`ContribConf.v` 的合流定理适用于抽象服务 `Contrib`。`TokenContrib` 的状态等价保留令牌，文件给出了 `TokIrr` 的反例。
+`token_contrib_recovery` 直接对 `TokenContrib` 应用恢复定理。`token_covers_no_read` 只要求启动程序不执行 `Read`，允许多个 fiber 贡献同一条目。
+这里证明的投影限于单次成功操作和满足前提的逆。带有生命周期前提的单步与整段执行投影由下游 [`TokenErasure.v`](https://github.com/Wybxc/cordis-lint/blob/d195d3ae66d82360d13bb7d0a3e039f804f93e0e/verification/rocq/TokenErasure.v) 和 [`TokenErasureTrace.v`](https://github.com/Wybxc/cordis-lint/blob/d195d3ae66d82360d13bb7d0a3e039f804f93e0e/verification/rocq/TokenErasureTrace.v) 分别建立。
+`duplicate_contributions_recover_in_core` 计算卸载一方后的实际状态与影子状态，两边都保留另一方的贡献及其令牌。
+
 **插件剩下的义务：启动期不读别人的贡献。** `Read` 与别的 fiber 的 `Contribute` 不可交换：读到的表取决于对方是否已经贡献。这与审计里的 C5 (启动期不读有序分发的结果) 同源，也是 free-search"复用"别人路由的形状。所以相遇关系取
 
 ```
@@ -79,6 +87,16 @@ contrib_meet a b  :=  ¬ (a = Read ∧ b 是 Contribute)  ∧  ¬ (b = Read ∧ 
 ```
 
 启动程序在贡献键上只做 `Contribute`，`Covers contrib_meet` 就自动成立，不需要逐对检查名字。运行期的分派 (处理请求、调用中间件) 发生在反应或宿主里，不在启动程序中。
+
+### 冻结读取与实时读取
+
+[OPLIB 第 7 节](OPLIB.md#7-要做的事)中的
+[`FrozenContrib`](../theories/Services/FrozenContrib.v) 让 `FrozenRead` 只观察提供者在发布时
+确定的冻结数据。放入贡献及其撤回只改变贡献多重集，因此读取与放入贡献可交换，
+`frozen_contrib_hyps` 在全操作相遇关系下建立 `ConfHyps`。E6 的 `Contrib` 允许服务操作读取
+实时贡献并解析当前登记。这类读取可能随贡献次序改变结果，所以现有的 `contrib_meet` 排除读取与贡献
+之间的相遇，程序须满足 `Covers contrib_meet`。这两种代数分别服务于启动期读取稳定发布数据和按
+实时贡献解析登记的需求。
 
 ## 4. 要证的命题
 
@@ -261,4 +279,4 @@ DSH_HOST=dsh-host-contrib sh run.sh whale-contrib scenarios/whale.json dsh-whale
 3. **`chain_perm` 要求全序。** 两个条目在 (优先级, 标记, 值的键) 上完全相同时，它们是同一个组件的两次相同贡献，排序结果仍唯一。但"值的键"在宿主里要能比较，处理器函数本身不可比较，需要用登记时给的名字。
 4. **与 `Registry` 的关系。** `Registry` 的"先到者生效"不是置换不变的，所以 `Registry` 不是贡献键的特例。两者会长期并存：现有的 owned 登记 (`tools.register`) 满足 `Registry` 的前提即可，贡献键给想要"按构造合流"的宿主一个更强的选项。
 5. **键层面的推广。** 若把 `PProvide` 的冲突也改成"候选都挂着，按优先级确定一个"，`dshRemote` 一类问题也能按构造合流。这需要改演算的绑定规则，与本文分开做。
-6. **恢复层的前提能否弱化到"操作发生之后"。** 合流层用的 `RevAfter` 只在操作已经发生的状态上要求独立；恢复层的 `RevertIndep` 要求在任意状态上独立，于是贡献键要排除两个 fiber 贡献同一条目 (见 E6b)。若核心的恢复定理只需要 `RevAfter` 那样的前提，这个限制就可以去掉，`Listeners` 也能得到恢复层的推论。这是对核心的改动，影响面需要单独评估。
+6. **其他服务的恢复前提能否弱化到"操作发生之后"。** 合流层用的 `RevAfter` 只在操作已经发生的状态上要求独立。恢复层的 `RevertIndep` 要求在任意状态上独立，所以按值撤回的抽象 `Contrib` 使用 `contrib_rev`。按令牌撤回的 `TokenContrib` 已经在 `contrib_meet` 下满足原有恢复定理。核心恢复定理能否改用 `RevAfter`，以及这是否足以支持 `Listeners`，仍待单独评估。

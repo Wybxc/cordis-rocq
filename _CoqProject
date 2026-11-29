@@ -15,6 +15,7 @@ theories/Ordering.v
 theories/Recovery.v
 theories/Runtime.v
 theories/Progress.v
+theories/CatalogExtension.v
 theories/Termination.v
 theories/Confluence.v
 theories/ServiceSeq.v
@@ -27,13 +28,17 @@ theories/Compose.v
 theories/Bridge.v
 theories/Services/RegistryConf.v
 theories/Services/Listeners.v
+theories/Services/FrozenContrib.v
 theories/Services/Contrib.v
+theories/Examples/CatalogSwitch.v
 theories/Examples/Composed.v
 theories/Derived.v
 theories/Summary.v
 theories/Services/Tiers.v
 theories/Services/ContribConf.v
+theories/Examples/LiveReadSchedules.v
 theories/Services/ContribOrder.v
+theories/Services/TokenContrib.v
 theories/Ext/Optional.v
 theories/Ext/OptProgress.v
 theories/Ext/OptConfluence.v
