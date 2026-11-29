@@ -4,9 +4,11 @@
 theories/Scoped.v
 theories/ScopedSafety.v
 theories/ScopedTerm.v
+theories/ScopedLexicalRank.v
 theories/ScopedProgress.v
 theories/ScopedConf.v
 theories/ScopedSpawn.v
 theories/ScopedDynamic.v
 theories/ScopedCons.v
 theories/Examples.v
+theories/ScopedLexicalExamples.v
