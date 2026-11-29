@@ -57,21 +57,13 @@ outcome for a compensated ordinal.
 The host supplies the acquisition and release outcomes. The model uses
 an already prepared `POp` and the existing `Async` elaboration boundary.
 Host code must associate its physical acquisition with the issued
-ordinal and provide the matching release or leak report. Joint progress
-for a host that stops reporting outcomes remains outside this result.
+ordinal and provide the matching release or leak report. Joint recovery and progress for the native and compensation obligations
+remain open, as does progress for a host that stops reporting outcomes.
 
 ## Exact outcomes for journaled acquisitions
 
-[ResourceExactness.v](../errors/theories/ResourceExactness.v) strengthens
-`Resource.all_unloaded` for accepted native resource executions. Under
-the premises of the Core relational state invariant, each journaled
-`IsAcq` token occurs exactly once in the concatenation of `released`
-and `leaked` when no fiber is installed. The invariant also states
-that recorded tokens still identify acquisition operations in the
-journal and do not occur in a live undo item. The proof uses the actual
-pop transition and shows that later transitions cannot reintroduce old
-live undo tokens. The premises are bounded bodies, total provisioning,
-well-behaved operations, uniform inverses and the existing contextual
-inverse compatibility of `StateInv.sinv_step`. The result covers tokens
-committed to the Core journal. Physical successes outside that journal
-use the separate compensation obligation described above.
+The companion [exact-outcomes PR](https://github.com/alpha-beta-eta/cordis-rocq/pull/11)
+proves that accepted native `Resource` executions ending with no installed
+fibers record exactly one outcome for every journaled `IsAcq` token under
+the usual Core invariant premises. The compensation results above cover
+physical successes that never enter that journal.
