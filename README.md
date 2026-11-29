@@ -88,6 +88,7 @@ sh build.sh
 | `Ext/Intersect.v`, `Ext/IntersectLive.v` | extension: payload-indexed reactions; an effect lives within its parent and its providers; safety, recovery, termination, no deadlock (`effect_within`, `ieffect_exact`, `itermination`, `iquiet_settled`) |
 | `Ext/ExtOrdering.v` | who may move a value, on extended runs (`xvalue_moves`, `ivalue_moves`) |
 | `Ext/Examples.v` | worked examples: an optional dependency under two schedules; an agent with an attached effect |
+| `Ext/ObservationRevision.v`, `Examples/ObservationRevisionExamples.v` | logical revisions and erasure, with checked examples of provider-stable ABA and history-sensitive observations |
 | `Ext/ExtSummary.v` | the summary theorem for the three extensions: obligations bundled, four tiers each (`xsum_*`, `osum_confluence`, `isum_*`) |
 | `Ext/OptDynamic.v` | optional dependencies: confluence under interleaved orchestration; static assembly (`xdynamic_agree`, `xdynamic_confluence`, `xstatic_assembly`) |
 

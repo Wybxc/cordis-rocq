@@ -47,5 +47,7 @@ theories/Ext/Intersect.v
 theories/Ext/IntersectLive.v
 theories/Ext/ExtOrdering.v
 theories/Ext/Examples.v
+theories/Ext/ObservationRevision.v
+theories/Examples/ObservationRevisionExamples.v
 theories/Ext/ExtSummary.v
 theories/Ext/Hygiene.v
