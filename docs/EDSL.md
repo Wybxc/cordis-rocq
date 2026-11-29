@@ -177,7 +177,15 @@ Racket 桩,分析器当作未知。载荷若捕获 `ctx`、碰 `globalThis` 或�
 垫片按此实现(2026-11-29):`release` 抛错时记入 `leaked`,fiber 照常卸载;`Manager.resources()` 给出仍持有、
 已释放、已泄漏三类。
 剩下演算说不了的只有闭包本身做得对不对,那本不是生命周期演算的事。调用期的效应若需要管理(如 `exec` 启动子进程),
-下一步是给闭包一个随插件卸载而关闭的作用域,在其中获取的资源一并释放;尚未实现。
+下一步是给闭包一个随插件卸载而关闭的作用域,在其中获取的资源一并释放。
+
+**资源句柄(2026-11-29)。** 这个作用域现在有了一半:`resource` 的结果交回程序的是一个不透明句柄(`rt.js` 的
+`handle`),不是资源本身。句柄是冻结的空对象,只由程序决定(哪次 `resource` 得到哪个),所以交回程序不会让
+外部世界进入控制流。程序只能把它作为参数交给载荷(`I.lazy` 的参数、别的 `resource` 的参数),载荷在构造时
+取到资源本身;资源释放后句柄作废,再构造即抛错。用到句柄的 put 必然在 `resource` 之后入栈,于是先撤销:
+闭包作废总在资源释放之前。多个闭包因此可以共享一份随插件卸载而释放的状态(计时器、缓存、连接),
+这正是 dsh 插件业务逻辑的常见形状(10.7)。还没有的一半是闭包在调用期新获取的资源:它们仍要由载荷自己
+挂到某个已获取的资源上。
 
 ## 6. 表达力
 
@@ -274,7 +282,7 @@ EDSL 程序经适配层(`edsl/runtime/cordis.js`,10.5)在真实 Cordis 上运行
 | 2 | Racket 实现:`#lang cordis`、`define-plugin`、四个解释(JS 生成、演算执行、静态分析、初始 AST) | 三个解释完成,另有 OCaml 版;演算执行的解释没有做 |
 | 3 | 写垫片 `rt`(手写版) | 完成;已补上 restart、失败按视图记录、释放失败的记录,与 keys/、贡献键的不一致见第 12 节 |
 | 4 | 演算扩展可选依赖,重做合流证明(Rocq) | 完成(EXTENSIONS.md E1a–E1e) |
-| 5 | 第一批改写:dsh-windows-mcp、dsh-whale-widget。它们主要是路由加工具,而它们的 bug 正是 (d) 类泄漏,最能检验 `resource` 与语言的实际可用性 | 未开始;Cordis 适配层(10.5)与 tools、webServer 的端口(10.6)已有,演示插件已在真实宿主上跑过 |
+| 5 | 第一批改写:dsh-windows-mcp、dsh-whale-widget。它们主要是路由加工具,而它们的 bug 正是 (d) 类泄漏,最能检验 `resource` 与语言的实际可用性 | dsh-whale-widget 完成,在真实宿主上跑过(10.7);dsh-windows-mcp 未开始 |
 | 6 | 差分测试 | 演算对 Cordis 已有(`difftest/`);`rt.js` 对抽取的 `step` 已做(`difftest/rt/`);EDSL 程序经适配层在 Cordis 上已做(`DIFFTEST_STYLE=edsl`,第 8 节) |
 | 7 | 评估 Rocq → OCaml → JS 的运行时抽取 | 未尝试;`difftest/Extract.v` 已能把 `step` 抽到 OCaml,js_of_ocaml 已装好 |
 
@@ -399,6 +407,13 @@ spawn。语义就是 Ext/Optional.v 的"在场集变化时一律重载",区别�
 加载失败并撤销已经登记的部分。端口没有冻结部分,不能 `read`;EDSL 插件也不能 `provide` 端口键。
 `tools.restrict` 要 agent 的作用域,属于交集生命期,还没有端口。
 
+改写 whale-widget 时(10.7)又加了两种端口:
+
+| 键 | 用法 | 说明 |
+|---|---|---|
+| `events` | put `{ event, handler }` → `ctx.on(event, handler)`,owned | 环境端口:不是服务,不进 Cordis 的 inject,总在场。监听器是对事件总线的贡献(OPLIB 第 5 节),随卸载撤销。与 `I.on` 不同:`I.on` 的反应是子 fiber,效应入栈;这里的 handler 是载荷,只在调用期运行 |
+| `credentials`、`connection`、`deepseekAccount`、`sessionTitle` | `read` 得到宿主服务本身 | 只读端口:服务作为能力交给载荷。服务换了实例,Cordis 按 inject 重载依赖者,与读一个 EDSL 提供者的 F 相同。老宿主上没有的写进 `optional`,出现或消失时重载 |
+
 **在真实宿主上的结果**(`edsl/dsh/demo/`,场景 `checker/real/scenarios/edsl-demo.json`,npm 发布版 dsh
 0.2.2-rc.5)。演示插件用 EDSL 写,登记两条路由和一个工具,载荷经 `I.lazy` 惰性构造:
 
@@ -419,7 +434,74 @@ spawn。语义就是 Ext/Optional.v 的"在场集变化时一律重载",区别�
 `.cjs` 扩展名,否则路由一被调用处理器就抛错(宿主答 400)。
 
 **还没有做的。** 演示插件是手写的程序对象,不是 Racket/OCaml 前端生成的;前端还不知道端口键(键检查
-只看 inject 列表,不区分端口)。第 9 节第 5 步的两个插件还没有改写。
+只看 inject 列表,不区分端口)。第 9 节第 5 步的 dsh-windows-mcp 还没有改写。
+
+### 10.7 改写 dsh-whale-widget(2026-11-29)
+
+`edsl/dsh/whale/` 是 dsh-whale-widget 0.4.2 的改写。原插件 4926 行,业务逻辑(余额、记账、角色、音效、
+信任栅栏)占绝大部分,生命周期只是其中几十行。所以只改写生命周期,业务逻辑作为载荷**原样取自发布包**,
+不复制、不改动:
+
+- 原插件的 `apply` 本身就是生命周期代码。`engine.cjs` 把它放在一个只记录的假 ctx 上运行:登记一律只记下来,
+  返回空的 disposer;记下的是业务闭包与它们共享的状态。真正的登记全由 EDSL 程序(`index.mjs`)经端口完成。
+- 记下的状态是资源(5.2 的句柄):获取时运行原插件的 `apply`,释放时运行它 `ctx.effect` 里的清理(其中有它
+  自己的计时器)。路由处理器、监听器、`tapIndex` 都是 `I.lazy(载荷, [句柄, …])`,调用期才从资源取出。
+- 记下的路由、事件必须与程序声明的清单逐项相同,否则获取失败,以免原插件换了版本而程序还按旧清单登记。
+
+程序的结构与原插件相同:
+
+```
+外层 edsl-whale        inject events
+  resource dns ipv4first          原插件在模块顶层设置、从不恢复(checker B 类)
+  h0 ← resource root              import 原插件,运行 apply(假 root)
+  put events webserver/index-inject   原插件特意不等服务:桌面端只在宿主启动时收集一次注入表
+  spawn 内层
+内层 edsl-whale-core   inject webServer credentials connection events,optional deepseekAccount sessionTitle
+  read 四个服务;h ← resource core [h0, 服务, 路由清单, 事件清单]
+  put events ×4;put webServer ×26;put webServer tapIndex
+```
+
+与原插件的差别都在生命周期上:路由撞名时已登记的部分撤销(A 类);dns 解析序随外层卸载恢复(B 类);
+`deepseekAccount`、`sessionTitle` 原插件在调用期 `ctx.get`,这里是可选依赖,出现或消失时内层重载。
+
+为此补了两样东西:资源句柄(5.2),以及 `events` 环境端口和四个只读端口(10.6)。
+
+**在真实宿主上的结果**(场景 `checker/real/scenarios/edsl-whale.json`,npm 发布版 dsh 0.2.2-rc.5;
+原插件的对照是 `whale.json`、`p2-whale.json`、`whale-index-inject.json` 与 `process-state.json`,
+结果见 `checker/FINDINGS.md`):
+
+| 步骤 | 改写 | 原插件 |
+|---|---|---|
+| 装上 | 外层与内层 ACTIVE;`/dsh-whale*` 26 条路由;index-inject 1 行;dns `ipv4first` | 同 |
+| 停用 | 路由 0 条,GET 404;index-inject 0 行;dns 恢复 `verbatim` | dns 仍是 `ipv4first` |
+| 驱动占住第 2 条路由 `rua.gif`,再启用 | 内层 FAILED(`duplicate exact route "/dsh-whale/rua.gif"`);表上只剩驱动的占位,`image.png` GET 404;外层照常,index-inject 1 行 | `image.png` 留在表上,由失败的实例应答 |
+| 接着重启 webServer(P2) | 内层重新 ACTIVE,26 条路由 | 内层仍 FAILED,错误仍是那次撞名,路由 0 条;只有重启插件才恢复 |
+| 撤掉占位,停用再启用 | ACTIVE,26 条路由(新的处理器) | 仍 FAILED,这次撞在自己留下的 `image.png` 上,要重启宿主 |
+| 停用 webServer | 内层 PENDING;外层照常,index-inject 1 行 | 同 |
+| 重新启用 webServer | 内层重新 ACTIVE,26 条路由重新登记 | 未单独测 |
+| 最后停用 | 路由 0 条;`session/event` 上没有它的监听器;index-inject 0 行;dns `verbatim` | dns 仍是 `ipv4first` |
+
+GET 已登记的路由得到 401:原插件的信任栅栏把请求交给宿主的 `connection.requestRejection`,驱动的请求不带
+浏览器凭据。这说明应答的是原插件的处理器(对照演示插件(10.6)的 200)。
+
+P2 那一行的差别来自结构,不是适配层的功劳:内层有可选依赖,是一个外壳(10.5),外壳 inject 了 webServer。
+webServer 换了实例,Cordis 重载外壳,失败的内层 fiber 随之卸载,新的内层按新的视图加载。这正是
+`errors/ViewFail.v` 的 VClear(失败只对它所在的视图有效)。没有可选依赖的插件在 Cordis 上仍停在 FAILED
+(`Fiber._setEpoch` 不重跑失败的 fiber),所以适配层一般性地跟上 ViewFail 仍是待办。
+
+本地另有 `edsl/test/whale.mjs`(真实 Cordis,宿主服务是桩,7 项),检查同样的几步,外加一项:宿主缓存的旧
+处理器在重载后调用即抛错。
+
+**这次改写说明了什么。**
+
+- 生命周期确实只占几十行,且能完全从业务逻辑里剥出来:程序 30 行,原插件的生命周期 bug 全在这一层。
+- 原插件的业务闭包共享一大块可变状态。这在 5.1 的纪律下写不出来(载荷不能有共享的可变状态),
+  资源句柄给了它一个合法的位置:状态是资源,释放随卸载。
+- 原插件的两处注释正是在和 Cordis 的生命周期较劲:对象级 inject 会推迟 index-inject 行(改成局部
+  `root.inject`);全部 disposer 收进一个数组、最后一个 `ctx.effect` 统一撤销(撞名时第 1 条路由就漏了)。
+  EDSL 里前者是外层加 spawn,后者不用写。
+- 没有覆盖的:用假 ctx 记录要求原插件的 apply 只做登记、不依赖登记的返回值;whale 满足,一般插件不一定。
+  记下的业务闭包在调用期做什么(读写 `$DSH_HOME` 下的文件、请求余额接口)不归演算管(5.2)。
 
 ## 11. 待定问题
 

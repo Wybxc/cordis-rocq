@@ -1,0 +1,234 @@
+[
+ {
+  "op": "settle"
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-whale",
+  "label": "装上后"
+ },
+ {
+  "op": "routes",
+  "prefix": "/dsh-whale",
+  "label": "装上后"
+ },
+ {
+  "op": "get",
+  "path": "/dsh-whale/widget.js",
+  "label": "装上后"
+ },
+ {
+  "op": "get",
+  "path": "/dsh-whale/size.json",
+  "label": "装上后"
+ },
+ {
+  "op": "indexInject",
+  "match": "/dsh-whale/widget.js",
+  "label": "装上后"
+ },
+ {
+  "op": "proc",
+  "label": "装上后"
+ },
+ {
+  "op": "disable",
+  "id": "edsl-whale"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "routes",
+  "prefix": "/dsh-whale",
+  "label": "停用后"
+ },
+ {
+  "op": "get",
+  "path": "/dsh-whale/image.png",
+  "label": "停用后"
+ },
+ {
+  "op": "indexInject",
+  "match": "/dsh-whale/widget.js",
+  "label": "停用后"
+ },
+ {
+  "op": "proc",
+  "label": "停用后"
+ },
+ {
+  "op": "squat",
+  "path": "/dsh-whale/rua.gif"
+ },
+ {
+  "op": "enable",
+  "id": "edsl-whale"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-whale",
+  "label": "撞名后启用"
+ },
+ {
+  "op": "routes",
+  "prefix": "/dsh-whale",
+  "label": "撞名后启用"
+ },
+ {
+  "op": "get",
+  "path": "/dsh-whale/image.png",
+  "label": "撞名后启用"
+ },
+ {
+  "op": "indexInject",
+  "match": "/dsh-whale/widget.js",
+  "label": "撞名后启用"
+ },
+ {
+  "op": "disable",
+  "id": "webserver"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "enable",
+  "id": "webserver"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "wait",
+  "ms": 3000
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-whale",
+  "label": "撞名后重启 webServer"
+ },
+ {
+  "op": "routes",
+  "prefix": "/dsh-whale",
+  "label": "撞名后重启 webServer"
+ },
+ {
+  "op": "get",
+  "path": "/dsh-whale/image.png",
+  "label": "撞名后重启 webServer"
+ },
+ {
+  "op": "unsquat",
+  "path": "/dsh-whale/rua.gif"
+ },
+ {
+  "op": "disable",
+  "id": "edsl-whale"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "enable",
+  "id": "edsl-whale"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-whale",
+  "label": "撤掉占位再启用"
+ },
+ {
+  "op": "routes",
+  "prefix": "/dsh-whale",
+  "label": "撤掉占位再启用"
+ },
+ {
+  "op": "get",
+  "path": "/dsh-whale/image.png",
+  "label": "撤掉占位再启用"
+ },
+ {
+  "op": "disable",
+  "id": "webserver"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-whale",
+  "label": "webServer 停用后"
+ },
+ {
+  "op": "indexInject",
+  "match": "/dsh-whale/widget.js",
+  "label": "webServer 停用后"
+ },
+ {
+  "op": "enable",
+  "id": "webserver"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "wait",
+  "ms": 3000
+ },
+ {
+  "op": "fibers",
+  "id": "edsl-whale",
+  "label": "webServer 回来后"
+ },
+ {
+  "op": "routes",
+  "prefix": "/dsh-whale",
+  "label": "webServer 回来后"
+ },
+ {
+  "op": "get",
+  "path": "/dsh-whale/image.png",
+  "label": "webServer 回来后"
+ },
+ {
+  "op": "listeners",
+  "event": "session/event",
+  "label": "webServer 回来后"
+ },
+ {
+  "op": "disable",
+  "id": "edsl-whale"
+ },
+ {
+  "op": "settle"
+ },
+ {
+  "op": "routes",
+  "prefix": "/dsh-whale",
+  "label": "最后停用"
+ },
+ {
+  "op": "listeners",
+  "event": "session/event",
+  "label": "最后停用"
+ },
+ {
+  "op": "indexInject",
+  "match": "/dsh-whale/widget.js",
+  "label": "最后停用"
+ },
+ {
+  "op": "proc",
+  "label": "最后停用"
+ },
+ {
+  "op": "done"
+ }
+]

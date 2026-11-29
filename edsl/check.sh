@@ -34,3 +34,10 @@ node test/run.js out/ocaml/examples.js
 echo "### 真实的 Cordis (经 runtime/cordis.js)"
 [ -d ../checker/.vendor ] || sh ../checker/setup.sh
 ( cd .. && node --no-warnings --import ./checker/register.mjs edsl/test/cordis.mjs edsl/out/racket/examples.js )
+
+echo "### dsh-whale-widget 的 EDSL 改写 (真实的 Cordis, 宿主服务是桩)"
+if [ -f "${WHALE_ORIG:-${PLUGINS_ROOT:-/mnt/d/dsh-plugins}/dsh-whale-widget/0.4.2/package/lib/index.js}" ]; then
+  ( cd .. && node --no-warnings --import ./checker/register.mjs edsl/test/whale.mjs )
+else
+  echo "(跳过: 没有找到原插件 dsh-whale-widget@0.4.2, 设 PLUGINS_ROOT 或 WHALE_ORIG)"
+fi

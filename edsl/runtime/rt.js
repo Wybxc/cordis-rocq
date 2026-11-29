@@ -27,11 +27,31 @@ const I = {
   // 载荷闭包:加载时不运行任何载荷代码(连 require 也不做),宿主第一次调用时才构造。
   // 所以加载过程中载荷的效应为零,外部世界影响不了控制流;对它做条件判断只能得到常量
   // (函数恒为真,=== 恒为假)。
+  // 参数中的资源句柄(见 handle)在构造时换成资源本身。
   lazy: (p, args) => {
     let f = null;
-    return (...a) => (f ??= payload(p)(...args))(...a);
+    return (...a) => (f ??= payload(p)(...args.map(unwrap)))(...a);
   },
 };
+
+// 资源句柄:resource 指令的结果。句柄是不透明的冻结对象,不含资源的任何信息,只由程序决定
+// (哪次 resource 得到哪个句柄),所以把它交回程序不会让外部世界进入控制流。程序只能把它作为参数
+// 交给载荷(I.lazy 的参数、别的 resource 的参数),载荷在构造时取到资源本身。资源释放之后句柄作废,
+// 再构造即抛错。因为句柄只能在 resource 之后用到,用到它的 put 必然更晚入栈、更早撤销,
+// 所以闭包作废总在资源释放之前:这就是载荷闭包随插件卸载而关闭的调用期作用域(EDSL.md 5.2)。
+const handles = new WeakMap();
+function handle(value) {
+  const h = Object.freeze(Object.create(null));
+  handles.set(h, { value, live: true });
+  return h;
+}
+function release(h) { const e = handles.get(h); if (e) e.live = false; }
+function unwrap(a) {
+  const e = a !== null && typeof a === "object" ? handles.get(a) : undefined;
+  if (!e) return a;
+  if (!e.live) throw new Error("resource already released");
+  return e.value;
+}
 
 // 载荷:相对 edsl/ 目录解析。载荷只拿到参数,拿不到运行时。
 const root = path.resolve(__dirname, "..");
@@ -256,10 +276,11 @@ class Manager {
       }
       case "resource": {
         let h;
-        try { h = ins.mod.acquire(...ins.args); } catch (e) { return this._fail(f, `acquire: ${e.message}`); }
+        try { h = ins.mod.acquire(...ins.args.map(unwrap)); } catch (e) { return this._fail(f, `acquire: ${e.message}`); }
         const token = this.fresh();
-        f.acc.unshift({ kind: "resource", mod: ins.mod, handle: h, token, who: f.plugin.name });
-        f.last = undefined;
+        const hd = handle(h);
+        f.acc.unshift({ kind: "resource", mod: ins.mod, handle: h, hd, token, who: f.plugin.name });
+        f.last = hd;
         return `resource #${token}`;
       }
       case "fail":
@@ -297,6 +318,7 @@ class Manager {
       }
       case "on": break;
       case "resource":
+        release(u.hd);
         try {
           u.mod.release(u.handle);
           this.released.push(u.token);
@@ -356,4 +378,4 @@ class Manager {
   }
 }
 
-module.exports = { I, payload, Manager, freeze, seal };
+module.exports = { I, payload, Manager, freeze, seal, handle, release, unwrap };

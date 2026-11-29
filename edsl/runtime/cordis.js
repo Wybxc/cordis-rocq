@@ -26,10 +26,12 @@
 //     登记 API 上,登记返回的 disposer 收进撤销栈:宿主经调用者的 ctx.effect 登记的(owned)从 fiber 上
 //     摘下,只返回裸 disposer 的(bare,如 webServer.register)本来就不归任何 fiber,收进来之后同样随
 //     卸载、中途失败与放弃加载撤销。宿主拒绝登记(如重名)时抛错,即演算中被拒的操作,加载失败。
-//     端口没有冻结部分,不能 read;EDSL 插件也不能 provide 端口键。
+//     端口默认没有冻结部分,不能 read;声明了 read 的端口(宿主服务本身作为能力交给载荷,如 dsh 的
+//     credentials)read 得到 read(service)。EDSL 插件不能 provide 端口键。
+//     service 为 null 的端口是环境端口(如事件总线):不对应宿主服务,不进 Cordis 的 inject,总在场。
 // 贡献与提供的值经 rt.js 的 seal 包装,撤销时作废(宿主缓存的闭包随之失效)。
 
-const { I, payload, freeze, seal } = require("./rt.js");
+const { I, payload, freeze, seal, handle, release, unwrap } = require("./rt.js");
 
 const svc = (k) => "edsl_" + String(k).replace(/[^A-Za-z0-9_]/g, "_");
 
@@ -37,11 +39,15 @@ class Binding {
   constructor(F) { this.F = F; this.C = []; }
 }
 
-// 宿主端口:key -> { service: 宿主的服务名, put(service, value, ctx) -> disposer }
+// 宿主端口:key -> { service: 宿主的服务名或 null(环境端口), put?(service, value, ctx) -> disposer,
+//                     read?(service) -> value }
 const ports = new Map();
 function definePort(key, port) { ports.set(key, port); }
+const ambient = (k) => ports.has(k) && ports.get(k).service === null;
 // 键在 Cordis 中的服务名
-const cname = (k) => ports.get(k)?.service ?? svc(k);
+const cname = (k) => (ports.has(k) ? ports.get(k).service : svc(k));
+// 交给 Cordis 的 inject:环境端口不是服务,不进 inject
+const cinject = (keys) => keys.filter((k) => !ambient(k)).map(cname);
 
 // 观察钩子:只供测试(difftest 的 edsl 写法)记录事件,默认什么也不做。
 // observe(event, ctx, key, value):event 为 put / unput(贡献生效 / 撤回之后)、provide(提供之后)。
@@ -73,7 +79,10 @@ function makeApply(plugin, present) {
       };
 
       const binding = (key, own) => {
-        if (inject.includes(key)) return ports.has(key) ? { port: ports.get(key), service: ctx[cname(key)] } : ctx[svc(key)];
+        if (inject.includes(key)) {
+          if (!ports.has(key)) return ctx[svc(key)];
+          return { port: ports.get(key), service: ambient(key) ? null : ctx[cname(key)] };
+        }
         if (plugin.optional.includes(key)) return undefined; // 不在场的可选依赖
         if (plugin.provide.includes(key)) return own;
         throw new Error(`undeclared key ${key}`);
@@ -88,7 +97,10 @@ function makeApply(plugin, present) {
               if (ins.op === "readOpt") return null;
               throw new Error(`cannot resolve ${ins.key}`);
             }
-            if (b.port) throw new Error(`host port ${ins.key} cannot be read`);
+            if (b.port) {
+              if (!b.port.read) throw new Error(`host port ${ins.key} cannot be read`);
+              return b.port.read(b.service);
+            }
             return b.F;
           }
           case "put": {
@@ -96,6 +108,7 @@ function makeApply(plugin, present) {
             if (!b) throw new Error(`cannot resolve ${ins.key}`);
             const cell = { revoked: false, who: `${plugin.name} put ${ins.key}` };
             if (b.port) {
+              if (!b.port.put) throw new Error(`host port ${ins.key} takes no put`);
               const undo = b.port.put(b.service, seal(ins.value, cell), ctx);
               detach(ctx, undo); // owned 的从 fiber 上摘下;bare 的本来就不在 fiber 上
               hooks.observe("put", ctx, ins.key, ins.value);
@@ -147,10 +160,12 @@ function makeApply(plugin, present) {
             return undefined;
           }
           case "resource": {
-            const h = ins.mod.acquire(...ins.args);
+            const h = ins.mod.acquire(...ins.args.map(unwrap));
             const token = resources.next++;
+            const hd = handle(h); // 交回程序的是不透明句柄(rt.js 的 handle)
             resources.held.add(token);
             acc.unshift(() => {
+              release(hd);
               resources.held.delete(token);
               try {
                 ins.mod.release(h);
@@ -159,7 +174,7 @@ function makeApply(plugin, present) {
                 resources.leaked.push({ token, who: plugin.name, why: String(e?.message ?? e) });
               }
             });
-            return undefined;
+            return hd;
           }
           case "fail":
             throw new Error(ins.why);
@@ -184,7 +199,7 @@ function makeApply(plugin, present) {
 function makeShell(plugin) {
   return (ctx) => {
     let cur = null, curSet = null, queue = Promise.resolve(), dead = false;
-    const presentSet = () => plugin.optional.filter((k) => ctx.get(cname(k)) !== undefined);
+    const presentSet = () => plugin.optional.filter((k) => ambient(k) || ctx.get(cname(k)) !== undefined);
     const same = (a, b) => a.length === b.length && a.every((k, i) => k === b[i]);
     // 换内层是一串异步动作,排成队列;外壳卸载时先停队列,再卸载当前的内层。
     // 内层的 disposer 从外壳 fiber 上摘下,只由这里负责,否则外壳卸载后排队的任务还可能再 spawn 一个。
@@ -196,7 +211,7 @@ function makeShell(plugin) {
         if (cur) { const c = cur; cur = null; await c(); }
         if (dead) return;
         curSet = s;
-        const inner = ctx.plugin({ name: plugin.name, inject: [...plugin.inject, ...s].map(cname), apply: makeApply(plugin, s) });
+        const inner = ctx.plugin({ name: plugin.name, inject: cinject([...plugin.inject, ...s]), apply: makeApply(plugin, s) });
         cur = detach(ctx, inner.dispose);
       }).catch((e) => ctx.logger.error(e));
     };
@@ -216,8 +231,8 @@ function toCordis(plugin) {
   let p = cache.get(plugin);
   if (!p) {
     p = plugin.optional.length
-      ? { name: plugin.name, inject: plugin.inject.map(cname), apply: makeShell(plugin) }
-      : { name: plugin.name, inject: plugin.inject.map(cname), apply: makeApply(plugin, []) };
+      ? { name: plugin.name, inject: cinject(plugin.inject), apply: makeShell(plugin) }
+      : { name: plugin.name, inject: cinject(plugin.inject), apply: makeApply(plugin, []) };
     cache.set(plugin, p);
   }
   return p;
