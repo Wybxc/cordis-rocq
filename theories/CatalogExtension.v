@@ -286,3 +286,10 @@ Section CatalogExtension.
     - rewrite (E n l Hl). exact (Hq n l Hl).
   Qed.
 End CatalogExtension.
+
+Print Assumptions Cordis.CatalogExtension.catalog_step.
+Print Assumptions Cordis.CatalogExtension.catalog_run.
+Print Assumptions Cordis.CatalogExtension.catalog_run_init.
+Print Assumptions Cordis.CatalogExtension.catalog_switch.
+Print Assumptions Cordis.CatalogExtension.catalog_quiet.
+Print Assumptions Cordis.CatalogExtension.catalog_step_preserved.

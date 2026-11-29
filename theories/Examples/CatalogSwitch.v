@@ -75,3 +75,7 @@ Example inserting_new_provider_can_change_the_result :
   (exists s, example_run false [OInsert 0; OInsert 3] = Some s) /\
   example_run true [OInsert 0; OInsert 3] = None.
 Proof. split; [eexists|]; vm_compute; reflexivity. Qed.
+
+Print Assumptions Cordis.Examples.CatalogSwitch.switch_with_live_continuation_is_exact.
+Print Assumptions Cordis.Examples.CatalogSwitch.both_children_reach_active.
+Print Assumptions Cordis.Examples.CatalogSwitch.inserting_new_provider_can_change_the_result.
