@@ -8,7 +8,8 @@
 //   - 只能访问声明过的键。
 //
 // 服务只有贡献模型一种形状(docs/OPLIB.md):冻结部分 F + 贡献多重集 C。
-// 运行时扩展了两样演算里还没有的东西(EDSL.md 6.2):可选依赖、资源。
+// 运行时扩展了核心演算之外的几样东西:可选依赖(Ext/Optional.v)、资源(errors/Resource.v)、
+// 失败按视图记录(errors/ViewFail.v)、restart(O-Restart)。
 // 与外部世界的边界(EDSL.md 5.2):载荷闭包惰性构造(I.lazy),贡献出去的闭包随撤销作废(seal)。
 
 const path = require("path");
@@ -82,6 +83,10 @@ class Manager {
     this.fibers = new Map();   // id -> fiber
     this.bindings = new Map(); // key -> { pid, owner, F, C: [{token, value}] }
     this.log = [];
+    // 外部资源的去向(errors/Resource.v):每个获取过的资源要么仍由某个 fiber 持有(在累加器里),
+    // 要么已释放,要么释放失败而记为泄漏。泄漏只作诊断,不标在 fiber 上,卸载照常进行。
+    this.released = [];
+    this.leaked = [];
   }
   fresh() { return this.next++; }
 
@@ -97,12 +102,21 @@ class Manager {
     const id = this.fresh();
     this.fibers.set(id, {
       id, plugin, parent, phase: "inactive", gen: null, last: undefined,
-      acc: [], view: null, error: null, disposed: false,
+      acc: [], view: null, fview: null, error: null, disposed: false,
     });
     return id;
   }
   dispose(id) { const f = this.fibers.get(id); if (f) f.disposed = true; }
   reset(id) { const f = this.fibers.get(id); if (f && f.phase === "inactive") f.error = null; }
+  // O-Restart:强制重新加载。加载中的放弃在途的程序,Active 的离开;之后照常卸载,target 在时再加载。
+  // 返回是否生效(已 dispose、不在加载或 Active 时不生效)。
+  restart(id) {
+    const f = this.fibers.get(id);
+    if (!f || f.disposed || (f.phase !== "loading" && f.phase !== "active")) return false;
+    if (f.phase === "loading") this._abandon(f);
+    f.phase = "unloading";
+    return true;
+  }
 
   // O-React:对每个 Active 且挂了 event 处理器的 fiber,插入一个反应子 fiber
   emit(event, arg) {
@@ -157,6 +171,9 @@ class Manager {
     switch (f.phase) {
       case "inactive":
         if (f.disposed && !this.hasChildren(id)) { this.fibers.delete(id); return "remove"; }
+        // 失败只对它所在的视图有效(errors/ViewFail.v 的 VClear):target 不再是卸载时的视图
+        // (某个依赖换了提供者、消失,或 fiber 已 dispose)就清除失败,之后照常加载。
+        if (f.error !== null && !sameView(t, f.fview)) { f.error = null; return "clear"; }
         if (!f.disposed && f.error === null && t !== null) {
           f.phase = "loading"; f.view = t; f.acc = []; f.last = undefined;
           f.gen = f.plugin.body();
@@ -240,9 +257,10 @@ class Manager {
       case "resource": {
         let h;
         try { h = ins.mod.acquire(...ins.args); } catch (e) { return this._fail(f, `acquire: ${e.message}`); }
-        f.acc.unshift({ kind: "resource", mod: ins.mod, handle: h });
+        const token = this.fresh();
+        f.acc.unshift({ kind: "resource", mod: ins.mod, handle: h, token, who: f.plugin.name });
         f.last = undefined;
-        return "resource";
+        return `resource #${token}`;
       }
       case "fail":
         return this._fail(f, ins.why);
@@ -252,7 +270,7 @@ class Manager {
   }
 
   _undo(f) {
-    if (f.acc.length === 0) { f.phase = "inactive"; f.view = null; return "unloaded"; }
+    if (f.acc.length === 0) { f.phase = "inactive"; f.fview = f.view; f.view = null; return "unloaded"; }
     // 守卫(演算的 held):还有别的已安装 fiber 解析本 fiber 的某个 provide 时,一项也不撤销,
     // 依赖者面对的始终是完整的提供者。只在撤到 provide 那一项时才查,依赖者会看到撤了一半的效应。
     if (f.acc.some((u) => u.kind === "provide" && this.resolvedBy(u.pid, f.id))) return null;
@@ -279,7 +297,12 @@ class Manager {
       }
       case "on": break;
       case "resource":
-        try { u.mod.release(u.handle); } catch (_) {}
+        try {
+          u.mod.release(u.handle);
+          this.released.push(u.token);
+        } catch (e) {
+          this.leaked.push({ token: u.token, who: u.who, why: String(e?.message ?? e) });
+        }
         break;
     }
     f.acc.shift();
@@ -304,6 +327,14 @@ class Manager {
       if (!moved) return n;
     }
     throw new Error("settle: no quiescence");
+  }
+
+  // 资源的去向:held 是仍在某个累加器里的获取
+  resources() {
+    const held = [];
+    for (const f of this.fibers.values())
+      for (const u of f.acc) if (u.kind === "resource") held.push(u.token);
+    return { held: held.sort((a, b) => a - b), released: [...this.released], leaked: this.leaked.map((l) => ({ ...l })) };
   }
 
   // 观察:每个键的 F 与贡献多重集(去掉令牌,排序),以及失败的 fiber

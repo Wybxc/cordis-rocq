@@ -9,10 +9,12 @@
      insert i c        OInsert c            refuse c       OInsert c disabled
      dispose i 1       ODispose n           dispose i 0    (fiber gone; nothing)
      reset i 1         OReset n             reset i 0      OReset n disabled
+     restart i 1       ORestart n           restart i 0    ORestart n disabled
      begin             LBegin n             step ...       LStep n
      divert            LDivert n            leave          LLeave n
      undo              LUndo n              retire i m     LRetireChild n
      unloaded          LUnloaded n          remove         LRemove n
+     clear             VClear n             (errors/ViewFail.v: a failure counts for its view)
 
    [step] must accept every label; afterwards every fiber's lifecycle state
    and disposed flag, and every binding's owner and multiset of
@@ -62,7 +64,8 @@ type rs = {
 }
 
 let prog r c = Hashtbl.find r.comps c
-let fiber r n = r.gamma.fibers n
+let core r = r.gamma.vcore
+let fiber r n = (core r).fibers n
 let life_of r n = match fiber r n with Some f -> Some f.life0 | None -> None
 let name_of r i =
   match Hashtbl.find_opt r.name i with Some n -> n | None -> raise (Diverge ("unknown-fiber", string_of_int i))
@@ -94,19 +97,19 @@ let show_instr = function
 let next_instr r n = match life_of r n with Some (Loading (p, _, _)) -> Some (linstr p) | _ -> None
 
 let step r l why =
-  match lstep (prog r) r.gamma l with
+  match lstep (prog r) r.gamma (VCore l) with
   | Some g -> r.gamma <- g
   | None ->
       let extra =
         match l with
         | LUndo n | LRetireChild n -> (
             match life_of r n with
-            | Some (Unloading (acc, _, _)) when held _UU03a3_L r.gamma n acc ->
+            | Some (Unloading (acc, _, _)) when held _UU03a3_L (core r) n acc ->
                 "; guard: another installed fiber still resolves a provision of this fiber"
             | Some (Unloading (u :: _, _, _)) -> "; calculus head is " ^ show_undo r u
             | l -> "; calculus is " ^ tag l)
         | LStep n -> "; calculus next is " ^ show_instr (next_instr r n)
-        | ODispose n | OReset n | LBegin n | LDivert n | LLeave n | LUnloaded n | LRemove n ->
+        | ODispose n | OReset n | ORestart n | LBegin n | LDivert n | LLeave n | LUnloaded n | LRemove n ->
             "; calculus is " ^ tag (life_of r n)
         | _ -> ""
       in
@@ -152,7 +155,7 @@ let compare_state r snap =
   let show vs = match vs with [] -> "." | _ -> String.concat "," (List.map string_of_int vs) in
   List.iter
     (fun k ->
-      match (List.find_opt (fun (k', _, _) -> k' = k) snap.bs, lbinding r.gamma k) with
+      match (List.find_opt (fun (k', _, _) -> k' = k) snap.bs, lbinding (core r) k) with
       | None, None -> ()
       | Some (_, o, vs), Some (o', vs') ->
           let vs' = List.sort compare vs' in
@@ -172,21 +175,32 @@ let event r words =
   let fib i = name_of r (int_of_string i) in
   match words with
   | [ "insert"; i; c ] ->
-      let n = r.gamma.next in
+      let n = (core r).next in
       step r (OInsert (int_of_string c)) "insert";
       bind r (int_of_string i) n
   | [ "refuse"; c ] -> (
-      match lstep (prog r) r.gamma (OInsert (int_of_string c)) with
+      match lstep (prog r) r.gamma (VCore (OInsert (int_of_string c))) with
       | None -> ()
       | Some _ -> raise (Diverge ("insert", Printf.sprintf "rt refuses c%s; OInsert is enabled" c)))
   | [ "dispose"; i; "1" ] -> step r (ODispose (fib i)) "dispose"
   | [ "dispose"; _; _ ] -> ()
   | [ "reset"; i; ch ] -> (
       let n = fib i in
-      match (ch, lstep (prog r) r.gamma (OReset n)) with
+      match (ch, lstep (prog r) r.gamma (VCore (OReset n))) with
       | "1", _ -> step r (OReset n) "reset"
       | _, None -> ()
       | _, Some _ -> raise (Diverge ("reset", Printf.sprintf "rt ignores reset of %s; OReset is enabled" i)))
+  | [ "restart"; i; ch ] -> (
+      let n = fib i in
+      match (ch, lstep (prog r) r.gamma (VCore (ORestart n))) with
+      | "1", _ -> step r (ORestart n) "restart"
+      | _, None -> ()
+      | _, Some _ -> raise (Diverge ("restart", Printf.sprintf "rt ignores restart of %s; ORestart is enabled" i)))
+  | [ "clear"; i ] -> (
+      let n = fib i in
+      match lstep (prog r) r.gamma (VClear n) with
+      | Some g -> r.gamma <- g
+      | None -> raise (Diverge ("disabled", Printf.sprintf "VClear(%d) (clear); calculus is %s" n (tag (life_of r n)))))
   | [ "begin"; i ] -> step r (LBegin (fib i)) "begin"
   | [ "divert"; i ] -> step r (LDivert (fib i)) "divert"
   | [ "leave"; i ] -> step r (LLeave (fib i)) "leave"
@@ -206,7 +220,7 @@ let event r words =
       | [ "provide"; k ] -> expect_instr r n (3, [ int_of_string k ]) ("provides k" ^ k)
       | [ "spawn"; _ ] | [ "fail" ] -> ()
       | _ -> failwith ("bad step " ^ String.concat " " what));
-      let m = r.gamma.next in
+      let m = (core r).next in
       step r (LStep n) (String.concat " " what);
       match what with
       | [ "spawn"; c ] -> bind r (int_of_string c) m
@@ -231,7 +245,6 @@ let () =
            let body = if body = "-" then [] else split_on ';' body in
            Hashtbl.replace !r.comps (int_of_string c) (lcomp (ints deps) (ints provs) (prog_of body))
        | [ "keys"; ks ] -> !r.keys <- ints ks
-       | [ "skipped"; n ] -> print_endline ("skipped " ^ n)
        | "end" :: _ -> print_endline (match !verdict with None -> !id ^ " ok" | Some v -> !id ^ " " ^ v)
        | _ when !verdict <> None -> ()
        | _ -> (
@@ -251,7 +264,7 @@ let () =
                  match lenabled (prog !r) !r.gamma with
                  | [] -> ()
                  | ls ->
-                     raise (Diverge ("not-quiet", "rt settled; calculus can still take " ^ String.concat "," (List.map show_label ls))))
+                     raise (Diverge ("not-quiet", "rt settled; calculus can still take " ^ String.concat "," (List.map (function VCore l -> show_label l | VClear n -> Printf.sprintf "VClear(%d)" n) ls))))
              | [ "stuck" ] -> raise (Diverge ("stuck", "rt did not settle"))
              | _ -> failwith ("bad line " ^ line)
            with Diverge (kind, detail) -> verdict := Some (Printf.sprintf "diverge %d %s %s" !nev kind detail))

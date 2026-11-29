@@ -10,27 +10,36 @@
     it. Reads leave the state alone and push nothing onto the accumulator,
     while every [POp] pushes an undo item, so the test programs do not read.
 
-    Nothing here is proved; see [Extract.v]. *)
+    The rules are those of [errors/theories/ViewFail.v]: a failure counts
+    for the view it happened under, and the runtime clears it ([VClear])
+    once the fiber's target has moved on. Every [VClear] is a core
+    [O-Reset], so runs without failures are core runs.
+
+    Nothing here is proved; see [Extract.v]. Compile from the repository
+    root with [-Q theories Cordis -Q errors/theories CordisErr]. *)
 
 From Stdlib Require Import List PeanoNat.
 From Cordis Require Import Prelude Service Calculus Services.Listeners.
+From CordisErr Require Import ViewFail.
 Import ListNotations.
 
 Definition ΣL : Service := Listeners nat Nat.eq_dec.
 
 Definition LComp := @Component nat ΣL nat.
 Definition LProg := @Prog nat ΣL nat.
-Definition LState := @State nat ΣL nat.
-Definition LLabel := @Label nat.
+Definition LCore := @State nat ΣL nat.
+Definition LState := @VState nat ΣL nat.
+Definition LLabel := @VLabel nat.
 
-Definition linit : LState := @init nat ΣL nat.
+Definition linit : LState := @vinit nat ΣL nat.
 
-Definition lstep (prog : nat -> LComp) (γ : LState) (ℓ : LLabel) : option LState :=
-  step Nat.eq_dec ΣL prog γ ℓ.
+Definition lstep (prog : nat -> LComp) (vs : LState) (ℓ : LLabel) : option LState :=
+  vstep Nat.eq_dec ΣL prog vs ℓ.
 
-Definition lenabled (prog : nat -> LComp) (γ : LState) : list LLabel :=
-  filter (fun ℓ => match lstep prog γ ℓ with Some _ => true | None => false end)
-         (flat_map (@lifecycle_labels nat) (names ΣL γ)).
+(** The lifecycle labels enabled at [vs], [VClear] included: empty exactly when [vs] is [vquiet]. *)
+Definition lenabled (prog : nat -> LComp) (vs : LState) : list LLabel :=
+  filter (fun ℓ => match lstep prog vs ℓ with Some _ => true | None => false end)
+         (flat_map (fun n => VClear n :: map (@VCore nat) (lifecycle_labels n)) (names ΣL (vcore ΣL vs))).
 
 Definition lput (k v : nat) (P : LProg) : LProg :=
   POp (Σ := ΣL) k (@LOn nat v) (fun _ => P).
@@ -42,7 +51,7 @@ Definition lcomp (deps provs : list nat) (body : LProg) : LComp :=
   mkComponent deps provs body [].
 
 (** The binding of [k]: its owner and its contributions. *)
-Definition lbinding (γ : LState) (k : nat) : option (nat * list nat) :=
+Definition lbinding (γ : LCore) (k : nat) : option (nat * list nat) :=
   match binds ΣL γ k with
   | Some b => Some (owner ΣL b, (bst ΣL b : St ΣL))
   | None => None
@@ -67,4 +76,4 @@ Extraction Language OCaml.
 Set Extraction Output Directory "difftest/rt".
 Extraction "calculus.ml"
   linit lstep lenabled lput lprovide lspawn ldone lfail lcomp lbinding linstr
-  fibers binds next life comp parent disposed held.
+  vcore fibers binds next life comp parent disposed held.

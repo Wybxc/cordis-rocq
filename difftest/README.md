@@ -174,7 +174,7 @@ sh rt/run.sh 3            # 长度不超过 3 的脚本, 每个用例按 4 个�
 sh rt/run.sh 4 o,1        # 长度 4, 两个调度
 ```
 
-改了演算之后在仓库根目录重新抽取：`coqc -Q theories Cordis difftest/ExtractRt.v`。
+改了演算之后在仓库根目录重新抽取（要先构建 `errors/`）：`coqc -Q theories Cordis -Q errors/theories CordisErr difftest/ExtractRt.v`。
 
 **与 Cordis 一侧的差别。**
 
@@ -186,7 +186,9 @@ sh rt/run.sh 4 o,1        # 长度 4, 两个调度
   （状态是列表，按 `Permutation` 比较，驱动比较排序后的列表）：`['op', k, x, v]` 写成 `put(k, x)`，即
   `POp k (LOn x)`。登记表的撞名（组件 Cx）在这里不再失败。rt.js 的读取（`read` 冻结部分 F）不入撤销栈，
   演算的 `POp` 都入栈，所以测试程序不读。
-- **没有 restart。** rt.js 没有对应 `O-Restart` 的接口，含 restart 的用例跳过。
+- **规则是 `errors/ViewFail.v` 的。** 状态多记每个 fiber 卸载时的视图，多一条 `VClear n`：失败的 fiber 的
+  target 不再是那个视图时清除失败（errors/DESIGN.md 第 1 节）。`VClear` 就是核心的 `O-Reset`，所以没有失败的
+  运行就是核心的运行。落定时的静止也包括 `VClear` 走不动。
 - **中途动作。** 生成器交出第 j 条指令之前记下 j，驱动在这个 fiber 下一次被调度之前执行挂在 (c, j) 上的动作。
 
 **结果。** 长度不超过 3 的脚本、4 个调度，共 44 096 次运行（跳过含 restart 的用例 2 286 个）。第一次运行有
@@ -206,6 +208,15 @@ rt.js 只在撤到 provide 那一项时才查守卫，在那之前照样撤销�
 （`edsl/test/run.js`）照样通过。
 
 这是 EDSL.md 10.3 之后垫片中发现的第二个 bug，两次都在手写的逻辑与演算的规则对不上的地方。
+
+**之后的两处改动（同日）。**
+
+- rt.js 加了 `restart`（`O-Restart`）：加载中的放弃在途程序，Active 的离开，已 dispose 或不在这两个状态时
+  不生效。含 restart 的用例于是都进了对拍，长度不超过 3 的运行数从 44 096 增加到 53 240，全部一致。
+- 演算实例从核心换成 `ViewFail.v` 之后，旧的 rt.js 有 96 次分歧，都是同一类：rt 落定了，演算还能走
+  `VClear`。最短见证 `insert P, insert F, dispose #0 @F:0`：F 在 P 下失败，之后 P 被移除，F 的 target 已不是
+  失败时的视图，失败却一直留着。rt.js 改为在 `L-Unloaded` 时记下视图、在 Inactive 时按 `VClear` 清除失败
+  之后，53 240 次运行全部一致；长度 4、两个调度的 539 598 次运行（含 restart）也全部一致。
 
 ## 下一步
 

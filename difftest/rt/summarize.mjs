@@ -5,8 +5,7 @@ import { cases, describe } from '../cordis/gen.mjs'
 
 const [resFile, traceFile, maxLen] = process.argv.slice(2)
 const res = fs.readFileSync(resFile, 'utf8').trim().split('\n')
-const skipped = res.find(l => l.startsWith('skipped'))?.split(' ')[1] ?? '0'
-const results = res.filter(l => !l.startsWith('skipped')).map(l => {
+const results = res.map(l => {
   const [id, verdict, ev, kind, ...rest] = l.split(' ')
   return { id, ok: verdict === 'ok', ev: Number(ev), kind, detail: rest.join(' ') }
 })
@@ -37,7 +36,7 @@ const ok = results.filter(r => r.ok).length
 const lines = [
   '# rt.js 与演算逐步对拍',
   '',
-  `运行 (用例 × 种子): ${results.length}, 一致 ${ok}, 分歧 ${results.length - ok}; 含 restart 而跳过的用例 ${skipped}.`,
+  `运行 (用例 × 种子): ${results.length}, 一致 ${ok}, 分歧 ${results.length - ok}`,
   '',
 ]
 for (const [key, g] of [...groups].sort((a, b) => b[1].length - a[1].length)) {

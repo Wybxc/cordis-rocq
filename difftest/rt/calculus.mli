@@ -11,6 +11,8 @@ module Nat :
  sig
  end
 
+val map : ('a1 -> 'a2) -> 'a1 list -> 'a2 list
+
 val seq : int -> int -> int list
 
 val nth_error : 'a1 list -> int -> 'a1 option
@@ -205,15 +207,41 @@ val lrun :
 
 val listeners : ('a1 -> 'a1 -> bool) -> service
 
+type ('k, 'c) vState = { vcore : ('k, 'c) state;
+                         fview : (int -> 'k view option) }
+
+val vcore : service -> ('a1, 'a2) vState -> ('a1, 'a2) state
+
+val vinit : service -> ('a1, 'a2) vState
+
+type 'c vLabel =
+| VCore of 'c label
+| VClear of int
+
+val vupd :
+  (int -> 'a1 view option) -> int -> 'a1 view option -> int -> 'a1 view option
+
+val unloading_view : service -> ('a1, 'a2) state -> int -> 'a1 view option
+
+val clearable :
+  ('a1 -> 'a1 -> bool) -> service -> ('a2 -> ('a1, 'a2) component) -> ('a1,
+  'a2) state -> (int -> 'a1 view option) -> int -> bool
+
+val vstep :
+  ('a1 -> 'a1 -> bool) -> service -> ('a2 -> ('a1, 'a2) component) -> ('a1,
+  'a2) vState -> 'a2 vLabel -> ('a1, 'a2) vState option
+
 val _UU03a3_L : service
 
 type lComp = (int, int) component
 
 type lProg = (int, int) prog
 
-type lState = (int, int) state
+type lCore = (int, int) state
 
-type lLabel = int label
+type lState = (int, int) vState
+
+type lLabel = int vLabel
 
 val linit : lState
 
@@ -233,6 +261,6 @@ val lfail : lProg
 
 val lcomp : int list -> int list -> lProg -> lComp
 
-val lbinding : lState -> int -> (int * int list) option
+val lbinding : lCore -> int -> (int * int list) option
 
 val linstr : lProg -> int * int list

@@ -174,7 +174,8 @@ Racket 桩,分析器当作未知。载荷若捕获 `ctx`、碰 `globalThis` 或�
 可信基于是成为:垫片 + 生成器 + 载荷,载荷的义务是**工厂与模块顶层无外部效应、`release` 逆 `acquire`**。
 `release` 失败时的语义已在 `errors/Resource.v` 中定下:受管状态照常撤销,外部资源记为泄漏,只作诊断,
 不标在 fiber 上;无论哪些释放失败,核心定理在 S 上照样成立,且没有静默的泄漏(`rinv_reachable`、`all_unloaded`)。
-垫片目前把 `release` 的异常直接吞掉,没有记录,见第 12 节。
+垫片按此实现(2026-11-29):`release` 抛错时记入 `leaked`,fiber 照常卸载;`Manager.resources()` 给出仍持有、
+已释放、已泄漏三类。
 剩下演算说不了的只有闭包本身做得对不对,那本不是生命周期演算的事。调用期的效应若需要管理(如 `exec` 启动子进程),
 下一步是给闭包一个随插件卸载而关闭的作用域,在其中获取的资源一并释放;尚未实现。
 
@@ -269,7 +270,7 @@ EDSL 生成的插件经适配层在真实 Cordis 上运行。
 |---|---|---|
 | 1 | 定签名:贡献模型的 `Read`/`Put`、`Provide`、`Spawn`、`on`、`if/r`/`case/r`、`resource`、`js` 载荷 | 原型完成(第 10 节);要跟上演算的部分见第 12 节 |
 | 2 | Racket 实现:`#lang cordis`、`define-plugin`、四个解释(JS 生成、演算执行、静态分析、初始 AST) | 三个解释完成,另有 OCaml 版;演算执行的解释没有做 |
-| 3 | 写垫片 `rt`(手写版) | 完成,与 errors/、keys/ 的不一致见第 12 节 |
+| 3 | 写垫片 `rt`(手写版) | 完成;已补上 restart、失败按视图记录、释放失败的记录,与 keys/、贡献键的不一致见第 12 节 |
 | 4 | 演算扩展可选依赖,重做合流证明(Rocq) | 完成(EXTENSIONS.md E1a–E1e) |
 | 5 | 第一批改写:dsh-windows-mcp、dsh-whale-widget。它们主要是路由加工具,而它们的 bug 正是 (d) 类泄漏,最能检验 `resource` 与语言的实际可用性 | 未开始;需要先有 Cordis 适配层 |
 | 6 | 差分测试 | 演算对 Cordis 已有(`difftest/`);`rt.js` 对抽取的 `step` 已做(`difftest/rt/`);EDSL 插件在 Cordis 上未做(第 8 节) |
@@ -352,8 +353,8 @@ dune 在 `/mnt/d` 上建不了 socket,构建目录要放在 Linux 文件系统�
 
 | 演算 | 现在的原型 | 要做的 |
 |---|---|---|
-| **失败按视图记录**(errors/DESIGN.md 第 1 节,`ViewFail.v`):target 不再是失败时的视图,失败自动清除,fiber 重新加载 | `rt` 的 `f.error` 一直留着,只有 `reset` 能清 | 垫片记下失败时的视图,target 变了就清除;测试加上 `core_diverges` 那样的反例 |
-| **资源释放失败**(`Resource.v`):S 照常撤销,记入 `leaked`,只作诊断 | `release` 的异常被吞掉,不记录 | 垫片维护 `released`/`leaked` 日志;测试检查"全部卸载后每个获取都已释放或记为泄漏" |
+| **失败按视图记录**(errors/DESIGN.md 第 1 节,`ViewFail.v`):target 不再是失败时的视图,失败自动清除,fiber 重新加载 | **已完成**:`rt.js` 在 `L-Unloaded` 时记下视图,Inactive 时按 `VClear` 清除失败;对拍的演算实例换成 `ViewFail.v` | — |
+| **资源释放失败**(`Resource.v`):S 照常撤销,记入 `leaked`,只作诊断 | **已完成**:`rt.js` 维护 `released`/`leaked`,`edsl/test/run.js` 检查释放失败时其余资源照常释放、每个获取都已释放或记为泄漏 | — |
 | **外部读取 `EExt`**(`Async.v`、`AsyncKind.v`) | 没有 | 签名加 `ext/r`;分析器对任意世界检查有界与完整提供(`ebounded_unfold`、`eadp_unfold`);失败报告区分外部拒绝、程序失败、操作失败 |
 | **键卫生**(keys/,K1–K3):提供的键默认只给子树,显式导出;私有键按实例区分;导出名有多个提供者时冲突是确定的值 | 键是全局名字;安装时同时提供即抛错,`provide` 冲突即 `EConflict` 失败 | 签名区分私有与导出、`Local` 与 `Global` 依赖;链接期检查改为按作用域;垫片实现名字解析与 `X-Divert`/`X-Leave` 的改绑 |
 | **贡献键**(CONTRIB.md,E6a–E6d):贡献带宿主填写的标记;私有名按 `(tag, name)` 区分,公开名冲突是确定的值;中间件链按规范次序 | `put` 往无标记的多重集里加;次序与冲突由 view 自己处理 | `put` 由垫片打标记;区分私有名与公开名;链式贡献按 `chain_perm` 的规范次序。谓词贡献(6.2 第 3 条)放进推导函数 |
@@ -362,5 +363,5 @@ dune 在 `/mnt/d` 上建不了 socket,构建目录要放在 Linux 文件系统�
 垫片的改动应当先于签名的改动做,这样上表每一行的改动都有对照物可测。`rt.js` 与抽取的 `step` 的对拍已经有了
 (第 8 节),它找到并修掉了一处守卫的 bug:`_undo` 原先只在撤到 provide 那一项时才等依赖者,演算的 `held`
 要求整个卸载都等。上表各行要进对拍,需要相应的演算实例:失败按视图记录要从 `errors/ViewFail.v` 抽取,
-键卫生要从 `keys/Scoped.v` 抽取,贡献键要以 `Services/Contrib.v` 为服务;rt.js 补上 restart 之后,
-含 restart 的用例也能进来。
+键卫生要从 `keys/Scoped.v` 抽取,贡献键要以 `Services/Contrib.v` 为服务。restart 已补上,含 restart 的用例
+已进对拍;失败按视图记录已按 `ViewFail.v` 对拍(difftest/README.md "rt.js 对拍")。

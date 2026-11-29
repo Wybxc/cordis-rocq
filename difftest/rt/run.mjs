@@ -5,12 +5,11 @@
 // 与 cordis/run.mjs 的差别:
 //   - rt 本身逐步执行, 一步就是演算的一个标签, 所以比较的粒度是单个标签, 而不是 Cordis 的事件;
 //   - rt 的服务只有贡献模型: ['op', k, x, v] 写成 put(k, x), 对应演算的 POp k (LOn x) (Services/Listeners.v);
-//   - rt 没有 restart, 含 restart 的用例跳过 (行尾统计个数).
 //
 // 输出 (replay 读):
 //   case <id>/<种子>, comp <c> <deps> <provs> <body>, keys <ks>
 //   ev <事件> | F <id>=<状态>[!] ... | B <k>=<owner>:<v>,<v> ...     (! 表示已 dispose)
-//   事件: insert <id> <c> | refuse <c> | dispose <id> <0|1> | reset <id> <0|1>
+//   事件: insert <id> <c> | refuse <c> | dispose <id> <0|1> | reset <id> <0|1> | restart <id> <0|1>
 //         begin <id> | divert <id> | leave <id> | unloaded <id> | remove <id> | undo <id> | retire <id> <child>
 //         step <id> done | step <id> put <k> <v> | step <id> provide <k> | step <id> spawn <child> | step <id> fail
 //   settled | stuck
@@ -27,7 +26,6 @@ const seeds = (process.argv[3] ?? 'o,1,2,3').split(',').map(s => (s === 'o' ? nu
 
 const STATE = { loading: 'LOADING', active: 'ACTIVE', unloading: 'UNLOADING' }
 const out = []
-let skipped = 0
 
 function mulberry32(seed) {
   return function () {
@@ -106,7 +104,9 @@ function runCase(tc, seed) {
         const before = f ? f.error : null
         m.reset(id)
         log(`reset ${id} ${f && before !== null && f.error === null ? 1 : 0}`)
-      } else throw new Error(`rt has no ${a.op}`)
+      } else if (a.op === 'restart') {
+        log(`restart ${id} ${m.restart(id) ? 1 : 0}`)
+      } else throw new Error(`unknown action ${a.op}`)
     }
   }
 
@@ -121,7 +121,7 @@ function runCase(tc, seed) {
   }
 
   function describe(id, msg) {
-    if (msg === 'begin' || msg === 'divert' || msg === 'leave' || msg === 'unloaded' || msg === 'remove') return `${msg} ${id}`
+    if (msg === 'clear' || msg === 'begin' || msg === 'divert' || msg === 'leave' || msg === 'unloaded' || msg === 'remove') return `${msg} ${id}`
     if (msg === 'active') return `step ${id} done`
     if (msg.startsWith('fail:')) return `step ${id} fail`
     if (msg.startsWith('undo ')) return `undo ${id}`
@@ -170,9 +170,7 @@ function runCase(tc, seed) {
 }
 
 for (const tc of cases(maxLen)) {
-  if (tc.script.some(a => a.op === 'restart')) { skipped++; continue }
   for (const seed of seeds) runCase(tc, seed)
   if (out.length > 50000) { process.stdout.write(out.join('\n') + '\n'); out.length = 0 }
 }
-out.push(`skipped ${skipped}`)
 process.stdout.write(out.join('\n') + '\n')
