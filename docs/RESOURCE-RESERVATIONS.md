@@ -109,8 +109,20 @@ only its compensation receipts.
 
 After all native fibers uninstall, a successful reservation has exactly one
 release or leak across the native outcome log and the compensation receipts,
-or has zero outcomes with compensation still owed or in progress. This
+or has zero outcomes with compensation still owed or in progress. `Owed`
+and `Releasing` are outstanding host obligations. The host must finish the
+physical compensation and report a release or a leak. Native scheduler
+progress alone does not provide that result. This accounting theorem
 uses the native counting theorem merged in [#11](https://github.com/alpha-beta-eta/cordis-rocq/pull/11).
 A computed example reaches an empty native fiber table with a native leak
 and a detached release. It also checks the preceding state while the same
 detached compensation is still in progress.
+
+`autonomous_retirement_accounts_for_reservations` connects the lifecycle
+and accounting results. Under the body bound and rank premises, the
+autonomous scheduler terminates from the reachable prefix. At any reachable
+autonomous-quiet endpoint where retirement was requested for every still
+installed fiber, no native fiber remains installed. The combined outcome
+theorem then applies to the full history, including any compensation still
+owed. Quiet states can also contain fibers whose retirement was never
+requested.

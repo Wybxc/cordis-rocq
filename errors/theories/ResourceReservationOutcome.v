@@ -3,9 +3,10 @@
     The reservation slot and the Core token are separate identifiers.
     A live success assigns a native token to its slot. A late success
     retains the slot and uses the compensation ledger. *)
-From Stdlib Require Import List Bool PeanoNat Lia.
-From Cordis Require Import Service Calculus Recovery.
+From Stdlib Require Import List Bool PeanoNat Lia Wf_nat.
+From Cordis Require Import Service Calculus Recovery Termination Progress.
 From CordisErr Require Import Resource AsyncResourceReservation CoreLiveTokenFrame ResourceExactness.
+From CordisErr Require Import AsyncResourceTermination AsyncResourceProgress.
 Import ListNotations.
 
 Section Outcome.
@@ -438,12 +439,53 @@ Section Outcome.
       destruct (stage_at (requests S after) id) as [[| | |tok| | | |]|]; cbn in Late; try discriminate;
         cbn [compensated_phase]; intuition.
   Qed.
+
+  (** Once retirement has been requested for each installed fiber, quiet
+      autonomous scheduling entails that all native fibers are uninstalled.
+      The host still owes the result of any outstanding compensation. *)
+  Corollary autonomous_retirement_accounts_for_reservations
+      body_bound (rank : C -> nat) rank_bound (start : Model) prefix :
+    (forall c, Bounded S body_bound (body S (program c))) ->
+    (forall c d, Above S program c d -> rank c < rank d) ->
+    (forall c, rank c <= rank_bound) ->
+    Run (initial S) prefix = Some start ->
+    Acc (autonomous_step keq S program is_acq) start /\
+    forall suffix after,
+      Run start suffix = Some after -> managed_quiet keq S program is_acq after ->
+      (forall n f, fibers S (core after) n = Some f ->
+        is_installed S (life S f) = true -> disposed S f = true) ->
+      (forall n f, fibers S (core after) n = Some f -> is_installed S (life S f) = false) /\
+      (forall id,
+        (exists token, stage_at (requests S after) id = Some (Committed token)) \/
+          count_receipts (late_tick id) (prefix ++ suffix) = 1 ->
+        reservation_outcome_count after (prefix ++ suffix) id = 1 \/
+          (awaiting_compensation after id /\ reservation_outcome_count after (prefix ++ suffix) id = 0)).
+  Proof.
+    intros BoundedBodies Ranked RankBound Prefix. split.
+    - eapply autonomous_termination; eassumption.
+    - intros suffix after Suffix Quiet Retiring.
+      assert (Reached : Run (initial S) (prefix ++ suffix) = Some after).
+      { rewrite run_append, Prefix. exact Suffix. }
+      assert (Ranks : well_founded (fun dependent provider => Above S program provider dependent)).
+      { apply (well_founded_lt_compat C (fun c => rank_bound - rank c)).
+        intros dependent provider Edge. specialize (Ranked provider dependent Edge).
+        pose proof (RankBound dependent). lia. }
+      assert (Uninstalled : forall n f, fibers S (core after) n = Some f ->
+        is_installed S (life S f) = false).
+      { intros n f At. destruct (is_installed S (life S f)) eqn:Installed; [|reflexivity].
+        pose proof (managed_quiet_has_no_disposed_fiber keq S program is_acq Ranks after n f
+          (ex_intro _ (prefix ++ suffix) Reached) Quiet At) as Open.
+        pose proof (Retiring n f At Installed) as Disposed. congruence. }
+      split; [exact Uninstalled|].
+      intros id Success. exact (settled_reservation_outcome after (prefix ++ suffix) id Reached Uninstalled Success).
+  Qed.
 End Outcome.
 
 Print Assumptions reservation_receipts.
 Print Assumptions reservation_journal.
 Print Assumptions native_journal_has_exact_reservation.
 Print Assumptions settled_reservation_outcome.
+Print Assumptions autonomous_retirement_accounts_for_reservations.
 
 Module OutcomeExample.
   Import AsyncResourceBoundary.Example.
