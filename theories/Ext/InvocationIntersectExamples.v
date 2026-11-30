@@ -13,12 +13,16 @@ Definition vacant : St R := fun _ => None.
 Definition key := 0.
 Definition slot := 0.
 
-Inductive Comp := Store | EventOwner | StaleOwner | Registrar | Caller | Work.
+Inductive Comp := Store | EventOwner | StaleOwner | Registrar | Caller | Work
+                | NestedOwner | Outer | Inner.
 
 Definition table (c : Comp) : @IComponent nat R Comp unit :=
   match c with
   | Store => mkI R [] [key] (PProvide (Σ := R) key vacant PDone) []
   | EventOwner => mkI R [] [] PDone [fun _ => Work]
+  | NestedOwner => mkI R [key] [] PDone [fun _ => Outer]
+  | Outer => mkI R [key] [] PDone [fun _ => Inner]
+  | Inner => mkI R [key] [] PDone []
   | StaleOwner | Work =>
       mkI R [key] [] PDone (match c with StaleOwner => [fun _ => Work] | _ => [] end)
   | Registrar =>
@@ -256,6 +260,29 @@ Example expiry_still_waits_for_physical_child_removal :
   end.
 Proof. vm_compute. repeat split; reflexivity. Qed.
 
+Definition nested_ready :=
+  invrun (@initial nat R Comp)
+    (map icore [OInsert Store; OInsert NestedOwner;
+                LBegin 0; LStep 0; LStep 0; LBegin 1; LStep 1] ++
+     [invoke 1; icore (LStep 3)]).
+
+Example nested_admission_inherits_the_active_outer_view :
+  option_map (@admitted nat R Comp) (invappend nested_ready [invoke 3]) =
+    Some [(3, 4); (1, 3)] /\
+  fiber_view (project nested_ready) 3 = Some [(key, 2)] /\
+  fiber_view (project (invappend nested_ready [invoke 3])) 4 = Some [(key, 2)].
+Proof. vm_compute. repeat split; reflexivity. Qed.
+
+Definition stale_outer := invappend nested_ready [icore (ORestart 0)].
+
+Example nested_admission_refuses_the_stale_outer_view :
+  live (project stale_outer) 3 = true /\
+  fiber_view (project stale_outer) 3 = Some [(key, 2)] /\
+  invappend stale_outer [invoke 3] = None.
+Proof. vm_compute. repeat split; reflexivity. Qed.
+
+Print Assumptions nested_admission_inherits_the_active_outer_view.
+Print Assumptions nested_admission_refuses_the_stale_outer_view.
 Print Assumptions delayed_begin_sees_replacement_generation.
 Print Assumptions accepted_reaction_from_stale_active_owner.
 Print Assumptions separate_unprovided_registrar_undoes_while_call_still_active.
@@ -276,9 +303,7 @@ Print Assumptions expiry_still_waits_for_physical_child_removal.
 
 End InvocationExamples.
 
-(** The native unload is available after a body failure, but the invocation
-    wrapper still waits for a terminal receipt. With no retiring endpoint,
-    guarded expiry cannot supply that receipt. *)
+(** Failed work itself can start guarded expiry while its owner is open. *)
 Module InvocationQuietExamples.
 
 Inductive ComponentId := Owner | Scope.
@@ -289,41 +314,51 @@ Definition component (id : ComponentId) : @IComponent nat Sigma ComponentId unit
   | Scope => mkI Sigma [] [] PFail []
   end.
 
+Definition apply_suffix (before : option (@InvocationState nat Sigma ComponentId))
+    (labels : list (@InvocationLabel ComponentId unit)) :=
+  match before with
+  | Some state => invocation_run Nat.eq_dec Sigma component state labels
+  | None => None
+  end.
+
 Definition accepted_prefix : option (@InvocationState nat Sigma ComponentId) :=
   invocation_run Nat.eq_dec Sigma component (initial Sigma)
     [@Core ComponentId unit (OInsert Owner);
      @Core ComponentId unit (LBegin 0); @Core ComponentId unit (LStep 0);
      @Admit ComponentId unit 0 0 tt; @Core ComponentId unit (LStep 1)].
 
-Example healthy_failed_scope_refuses_native_unload_and_expiry :
-  match accepted_prefix with
-  | Some state =>
-      (exists native, istep Nat.eq_dec Sigma component (underlying Sigma state)
-        (@ICore ComponentId unit (LUnloaded 1)) = Some native) /\
-      invocation_step Nat.eq_dec Sigma component state
-        (@Core ComponentId unit (LUnloaded 1)) = None /\
-      invocation_step Nat.eq_dec Sigma component state (@Expire ComponentId unit 1) = None /\
-      pending_scope Sigma state 1 = true /\ blocks_retirement Sigma state 1 = false
-  | None => False
-  end.
-Proof. vm_compute. split; [now eexists|repeat split; reflexivity]. Qed.
-Print Assumptions healthy_failed_scope_refuses_native_unload_and_expiry.
+Definition expired_failure := apply_suffix accepted_prefix [@Expire ComponentId unit 1].
 
-Example healthy_failed_scope_is_scheduler_quiet :
-  match accepted_prefix with
-  | Some state => scheduler_quiet Nat.eq_dec Sigma component state
+Example failed_scope_can_expire_with_open_endpoints :
+  match accepted_prefix, expired_failure with
+  | Some before, Some after =>
+      pending_scope Sigma before 1 = true /\
+      captured_endpoint_closing Sigma (underlying Sigma before) 1 = false /\
+      blocks_retirement Sigma before 1 = true /\
+      invocation_step Nat.eq_dec Sigma component before
+        (@Core ComponentId unit (LUnloaded 1)) = None /\
+      pending_scope Sigma after 1 = false /\
+      confirmed Sigma after = [] /\ expired Sigma after = [1] /\
+      apply_suffix expired_failure [@Confirm ComponentId unit 1] = None
+  | _, _ => False
+  end.
+Proof. vm_compute. repeat split; reflexivity. Qed.
+Print Assumptions failed_scope_can_expire_with_open_endpoints.
+
+Definition removed_failure :=
+  apply_suffix expired_failure
+    [@Core ComponentId unit (LUnloaded 1); @Core ComponentId unit (LRemove 1)].
+
+Example failed_scope_drains_without_host_confirmation :
+  match removed_failure with
+  | Some state =>
+      fibers Sigma (underlying Sigma state) 1 = None /\
+      closing Sigma (underlying Sigma state) 0 = false /\
+      live_scope Sigma state 0 = false /\
+      confirmed Sigma state = [] /\ expired Sigma state = [1]
   | None => False
   end.
-Proof.
-  remember accepted_prefix as before eqn:Exact.
-  destruct before as [state|]; vm_compute in Exact; [injection Exact as ->|discriminate].
-  intros after [(n & label & Kind & Accepted)|(child & Accepted)].
-  - cbn [lifecycle_labels] in Kind.
-    repeat (destruct Kind as [<-|Kind];
-      [destruct n as [|[|n]]; vm_compute in Accepted; discriminate|]).
-    contradiction.
-  - destruct child as [|[|child]]; vm_compute in Accepted; discriminate.
-Qed.
-Print Assumptions healthy_failed_scope_is_scheduler_quiet.
+Proof. vm_compute. repeat split; reflexivity. Qed.
+Print Assumptions failed_scope_drains_without_host_confirmation.
 
 End InvocationQuietExamples.

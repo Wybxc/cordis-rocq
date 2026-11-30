@@ -37,7 +37,10 @@ An accepted admission records the owner and child fiber identifiers.
 An admitted scope can itself act as the owner of another invocation once it is
 Active. The inner call captures a subset of the outer scope's physical bindings.
 Admission requires the outer scope's committed view to match its current target.
-The inner scope also checks its parent and each endpoint it captures for closure.
+A stale outer scope therefore cannot admit another call. The inner scope also
+checks its parent and each endpoint it captures for closure. The computed nested
+examples check both a matching capture and refusal after the shared provider
+restarts.
 The check uses the inner capture, which may omit some of the outer scope's
 dependencies. Each accepted child holds its parent until physical removal, so
 the holds compose along the same-parent nesting chain.
@@ -45,23 +48,26 @@ the holds compose along the same-parent nesting chain.
 The invocation profile distinguishes two terminal inputs.
 
 - `Confirm child` reports host completion of the admitted child.
-- `Expire child` permits forced retirement when the owner or one of the exact
-  captured providers is disposed or Unloading. A provider restart can put it
-  in Unloading while its disposed bit remains unset. A healthy child is
-  ineligible for expiry. The model uses a retirement condition, with no clock.
+- `Expire child` permits forced retirement when the child, its owner, or one of
+  its exact captured providers is disposed or Unloading. This includes the
+  child's own failed native body even while both kinds of endpoint are open.
+  A provider restart can put it in Unloading while its disposed bit remains
+  unset. A pending child with an open lifetime and open endpoints cannot
+  expire. The model uses a retirement condition with no clock.
 
 Both inputs project to the same native `Core (ODispose child)` transition.
 They record separate outcomes in `confirmed` and `expired`. A second terminal
 input for the same child is refused. Disposal begins ordinary Core cleanup.
 The owner remains held until the child fiber has physically been removed.
 
-An immediate-revocation scheduler takes `Expire` as soon as it becomes
-enabled and records a forced disposal request. A host that uses graceful drain waits for
-`Confirm` instead and keeps the scope's pins while the work runs. Either policy
-uses ordinary native cleanup after settlement. A graceful host may also signal
-cooperative cancellation and report `Confirm` once the work has acknowledged
-that signal and finished. Graceful drain can keep an endpoint in retirement
-until the host confirms completion.
+An immediate-revocation scheduler takes `Expire` as soon as it becomes enabled.
+This models the immediate revocation policy of EDSL's `seal`. A host that uses
+graceful drain waits for `Confirm` and keeps the scope's pins while the work runs.
+The safety and recovery results quantify over all accepted label schedules,
+which include both policies. Both use ordinary native cleanup after settlement.
+A graceful host may signal cooperative cancellation and report `Confirm` once
+the work has acknowledged that signal and finished. Deliberately postponing an
+enabled expiry can keep an endpoint in retirement until the host confirms.
 
 The profile uses Core fiber identifiers and captured provision identifiers.
 An owner without a provision has no separate Core episode identifier. Connecting
@@ -98,30 +104,28 @@ bounded-body hypothesis, `unloaded_admitted_scope_has_exactly_one_outcome`
 shows that an admitted child absent from reachable Core state has exactly one
 entry across both outcome ledgers.
 
-[InvocationScheduler.v](../theories/Ext/InvocationScheduler.v) uses the finite
-number of unsettled admissions and IntersectLive's ranked termination theorem.
-Once admission, confirmation, and other external inputs stop, ordinary
-lifecycle steps together with guarded expiry are well-founded under the
-existing bounded and ranked hypotheses. A state with no enabled step in this
-relation has no unsettled child holding a closing owner or captured provider.
-[InvocationDrain.v](../theories/Ext/InvocationDrain.v) proves
-`scheduler_quiet_settled`. At a reachable scheduler-quiet state, every
-remaining fiber satisfies Core's settled condition or is an unlogged admitted
-scope whose exact endpoints are open. Such a scope still awaits its
-terminal input, even if its native body has failed and entered Unloading.
-`quiet_has_no_disposed_fiber` also rules out any fiber with a pending
-native disposal. Under the same finite-admission, bounded-body, and rank
-conditions, a maximal lifecycle-and-expiry execution therefore finishes
-ordinary retirement without a completion report from a scope whose owner
-or captured provider is closing.
+[InvocationScheduler.v](../theories/Ext/InvocationScheduler.v) uses the number
+of unsettled admissions and IntersectLive's ranked termination theorem.
+`lifecycle_and_expiry_terminate` proves that the scheduler formed by native
+lifecycle steps and guarded expiry is well-founded under the bounded and
+ranked premises. Admission, confirmation, and other external inputs are
+outside this scheduler relation.
 
-A pending child of a closing owner enables expiry. A child that has already
-reported an outcome can still block the owner while it is physically present.
-In that case the proof follows the ranked child or dependency chain to
-remaining native cleanup. Each child records at most one terminal outcome.
-The computed healthy-failure example reaches a quiet state where the
-wrapper refuses the native unload and expiry is disabled. Its unlogged
-scope awaits completion while its owner and captured endpoints remain open.
+[InvocationDrain.v](../theories/Ext/InvocationDrain.v) proves
+`scheduler_quiet_settled`. Each remaining fiber at a reachable quiet state
+satisfies Core's settled condition or is an unlogged admitted scope with an
+open lifetime and open captured endpoints. `quiet_has_no_disposed_fiber` and
+`quiet_has_no_unloading_fiber` exclude both forms of outstanding native
+retirement. `lifecycle_and_expiry_drain` combines these conclusions with
+well-foundedness. Every maximal run of the scheduler finishes native
+retirement without relying on a host completion message.
+
+A pending child of a closing owner enables expiry. A recorded child can
+still block the owner while physically present. The proof follows the ranked
+child or dependency chain to the remaining native cleanup. Each child
+records at most one terminal outcome. The failed-body example takes
+`Expire`, `LUnloaded`, and `LRemove` while the owner remains open and the
+confirmation ledger remains empty.
 
 ## Host boundary
 

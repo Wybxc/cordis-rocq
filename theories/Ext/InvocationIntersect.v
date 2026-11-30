@@ -7,11 +7,11 @@
     step stores the real child and captured view.
 
     A retirement hold keeps the owner from undoing effects or forcing child
-    retirement until the admitted scope is physically removed. The host's
-    explicit completion input projects to ODispose of the actual admitted
-    child. Before that input, the child keeps its captured view even when
-    its target changes. Modeling host computation and proving when the
-    completion input arrives are separate obligations. *)
+    retirement until the admitted scope is physically removed. Confirmation
+    and guarded expiry both project to ODispose of the admitted child.
+    Until either settlement, the child keeps its captured view even when
+    its target changes. A native body failure can start that child's own
+    retirement. Modeling host computation remains a separate obligation. *)
 
 From Stdlib Require Import List PeanoNat Bool Lia.
 From Cordis Require Import Service Calculus Preservation Recovery Runtime Termination.
@@ -214,7 +214,7 @@ Section Invocation.
     end.
 
   Definition blocks_retirement (s : InvocationState) child :=
-    captured_endpoint_closing (underlying s) child.
+    closing (underlying s) child || captured_endpoint_closing (underlying s) child.
 
   Definition admit_scope s owner handler event : option InvocationState :=
     let child := next S (underlying s) in

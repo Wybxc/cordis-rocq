@@ -1,5 +1,6 @@
 (** Quiet retirement for guarded invocation expiry. *)
-From Stdlib Require Import List Bool PeanoNat Lia Wf_nat Permutation.
+From Stdlib Require Import List Bool PeanoNat Lia Wf_nat Permutation
+  Relations.Relation_Operators.
 From Cordis Require Import Prelude Service Calculus Preservation Ordering Recovery
   Runtime Dynamic Progress Termination.
 From Cordis Require Import Ext.Intersect Ext.IntersectLive Ext.InvocationIntersect
@@ -267,8 +268,9 @@ Section Drain.
     closing S (underlying S s) actor = true ->
     fibers S (underlying S s) child = Some f ->
     parent S f = Some actor -> blocks_retirement S s child = true.
-  Proof. intros Shut At Owner. unfold blocks_retirement, captured_endpoint_closing.
-    now rewrite At, Owner, Shut.
+  Proof.
+    intros Shut At Owner. unfold blocks_retirement. apply orb_true_iff. right.
+    unfold captured_endpoint_closing. now rewrite At, Owner, Shut.
   Qed.
 
   Lemma closed_provider_blocks_scope (s : Inv) n f k p b :
@@ -278,8 +280,8 @@ Section Drain.
     binds S (underlying S s) k = Some b -> pid S b = p ->
     blocks_retirement S s n = true.
   Proof.
-    intros Shut At Holds Binding PID. unfold blocks_retirement, captured_endpoint_closing.
-    rewrite At. apply orb_true_iff. right. apply existsb_exists.
+    intros Shut At Holds Binding PID. unfold blocks_retirement. apply orb_true_iff. right.
+    unfold captured_endpoint_closing. rewrite At. apply orb_true_iff. right. apply existsb_exists.
     exists (k,p). split; [exact Holds|]. unfold captured_provider_closing. cbn.
     now rewrite Binding, PID, Nat.eqb_refl, Shut.
   Qed.
@@ -333,7 +335,7 @@ Section Drain.
 
   (** A completed host report is not required for clean retirement. Any
       unsettled fiber at a scheduler-quiet endpoint is an invocation whose
-      exact captured endpoints are still open. *)
+      own lifetime and exact captured endpoints are still open. *)
   Theorem scheduler_quiet_settled s :
     invocation_reachable keq S program s -> scheduler_quiet keq S program s ->
     forall n f, fibers S (underlying S s) n = Some f ->
@@ -511,8 +513,63 @@ Section Drain.
         _ Reach owner n Row Missing) as (view & actual & Found & _ & Disposed & _).
       now rewrite At in Found; injection Found as <-.
   Qed.
+  Corollary quiet_has_no_unloading_fiber s n f acc view failure :
+    invocation_reachable keq S program s -> scheduler_quiet keq S program s ->
+    fibers S (underlying S s) n = Some f -> life S f <> Unloading S acc view failure.
+  Proof.
+    intros Reach Quiet At Life.
+    destruct (scheduler_quiet_settled _ Reach Quiet _ _ At) as [Settled|(_ & _ & _ & Open)].
+    - unfold settled_fiber in Settled. now rewrite Life in Settled.
+    - unfold blocks_retirement, closing in Open.
+      rewrite At, Life, orb_true_r in Open. discriminate.
+  Qed.
+
+  Lemma scheduler_step_keeps_reachable before after :
+    invocation_reachable keq S program before ->
+    scheduler_step keq S program after before ->
+    invocation_reachable keq S program after.
+  Proof.
+    intros Reach [(_ & label & _ & Accepted)|(child & Accepted)].
+    - exact (invocation_reachable_step keq S program before (Core label) after Reach Accepted).
+    - exact (invocation_reachable_step keq S program before (Expire child) after Reach Accepted).
+  Qed.
+
+  Lemma scheduler_suffix_keeps_reachable before after :
+    invocation_reachable keq S program before ->
+    clos_refl_trans_1n Inv (fun current next => scheduler_step keq S program next current)
+      before after ->
+    invocation_reachable keq S program after.
+  Proof.
+    intros Reached Steps. revert Reached. induction Steps; intros Reached; [exact Reached|].
+    apply IHSteps. eapply scheduler_step_keeps_reachable; eassumption.
+  Qed.
+
+  (** Any maximal execution of the scheduler is finite. Its quiet endpoint
+      has drained all native retirement, with no host confirmation step. *)
+  Corollary lifecycle_and_expiry_drain s :
+    invocation_reachable keq S program s ->
+    Acc (scheduler_step keq S program) s /\
+    forall terminal,
+      clos_refl_trans_1n Inv (fun before after => scheduler_step keq S program after before)
+        s terminal ->
+      scheduler_quiet keq S program terminal ->
+      forall n f, fibers S (underlying S terminal) n = Some f ->
+        disposed S f = false /\
+        (forall acc view failure, life S f <> Unloading S acc view failure).
+  Proof.
+    intros Reach. split.
+    - exact (lifecycle_and_expiry_terminate
+        keq S program ceq budget bounded rank bound ranked rank_bounded s Reach).
+    - intros terminal Steps Quiet n f At.
+      pose proof (scheduler_suffix_keeps_reachable _ _ Reach Steps) as Reached.
+      split; [exact (quiet_has_no_disposed_fiber _ _ _ Reached Quiet At)|].
+      intros acc view failure.
+      exact (quiet_has_no_unloading_fiber _ _ _ _ _ _ Reached Quiet At).
+  Qed.
 End Drain.
 
 Print Assumptions reachable_recorded_child.
 Print Assumptions scheduler_quiet_settled.
 Print Assumptions quiet_has_no_disposed_fiber.
+Print Assumptions quiet_has_no_unloading_fiber.
+Print Assumptions lifecycle_and_expiry_drain.
